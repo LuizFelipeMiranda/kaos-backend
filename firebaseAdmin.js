@@ -1,10 +1,12 @@
-const admin = require('firebase-admin');
+const { initializeApp, getApps, cert } = require('firebase-admin/app');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { getAuth } = require('firebase-admin/auth');
 
 let db = null;
 let authAdmin = null;
 
 function inicializarFirebase() {
-  if (admin.apps.length > 0) return;
+  if (getApps().length > 0) return;
 
   try {
     let serviceAccount = null;
@@ -21,12 +23,12 @@ function inicializarFirebase() {
       }
     }
 
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount)
+    initializeApp({
+      credential: cert(serviceAccount)
     });
 
-    db = admin.firestore();
-    authAdmin = admin.auth();
+    db = getFirestore();
+    authAdmin = getAuth();
     console.log('✅ Firebase Admin conectado com sucesso!');
   } catch (err) {
     console.error('❌ Erro ao inicializar Firebase Admin:', err.message);
@@ -97,7 +99,7 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         elo: 1000,
         patente: 'Prata',
         partidasRanqueadas: 0,
-        criadoEm: admin.firestore.FieldValue.serverTimestamp()
+        criadoEm: FieldValue.serverTimestamp()
       };
       await userRef.set(novoPerfil);
       return { ...novoPerfil, ...calcularNivelPorXp(0) };
@@ -115,7 +117,6 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
 // CONTROLE ANTI-FARM (MEMÓRIA DIÁRIA)
 // ==========================================
 
-// Mapa: "YYYY-MM-DD|uidA|uidB" -> quantidade de partidas juntos hoje
 const historicoConfrontosDia = new Map();
 
 function obterChaveDia() {
@@ -169,13 +170,11 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
   const resultadosXp = {};
 
   for (const jogador of humanosLogados) {
-    // Não premia quem ficou offline
     if (jogador.offline) continue;
 
     const venceu = vencedoresIds.includes(jogador.id);
     let xpBase = venceu ? 100 : 25;
 
-    // Bônus da Liga do Kaos
     if (tipo === 'liga') {
       const entradaPodio = podioLiga.find(p => p.ids.includes(jogador.id));
       if (entradaPodio?.lugar === 1) xpBase = 200;
@@ -224,15 +223,15 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
       const atualizacao = {
         xp: novoXpTotal,
         nivel: infoNivel.nivel,
-        partidasJogadas: admin.firestore.FieldValue.increment(1),
-        vitorias: venceu ? admin.firestore.FieldValue.increment(1) : (dadosAtuais.vitorias || 0)
+        partidasJogadas: FieldValue.increment(1),
+        vitorias: venceu ? FieldValue.increment(1) : (dadosAtuais.vitorias || 0)
       };
 
       if (venceu && tipo === 'liga') {
-        atualizacao.vitoriasLiga = admin.firestore.FieldValue.increment(1);
+        atualizacao.vitoriasLiga = FieldValue.increment(1);
       }
       if (venceu && sala.regras === 'boss') {
-        atualizacao.vitoriasBoss = admin.firestore.FieldValue.increment(1);
+        atualizacao.vitoriasBoss = FieldValue.increment(1);
       }
 
       await userRef.update(atualizacao);
