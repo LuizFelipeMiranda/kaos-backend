@@ -1,0 +1,260 @@
+const admin = require('firebase-admin');
+
+let db = null;
+let authAdmin = null;
+
+function inicializarFirebase() {
+  if (admin.apps.length > 0) return;
+
+  try {
+    let serviceAccount = null;
+
+    if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+      serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+    } else {
+      // Opcional para teste local: se você salvar o json como serviceAccountKey.json (NÃO suba no GitHub!)
+      try {
+        serviceAccount = require('./serviceAccountKey.json');
+      } catch {
+        console.warn('⚠️ FIREBASE_SERVICE_ACCOUNT não configurada. Rodando sem persistência de contas.');
+        return;
+      }
+    }
+
+    admin.initializeApp({
+      credential: admin.credential.cert(serviceAccount)
+    });
+
+    db = admin.firestore();
+    authAdmin = admin.auth();
+    console.log('✅ Firebase Admin conectado com sucesso!');
+  } catch (err) {
+    console.error('❌ Erro ao inicializar Firebase Admin:', err.message);
+  }
+}
+
+inicializarFirebase();
+
+// ==========================================
+// FÓRMULAS DE NÍVEL E PATENTE (RANQUEADAS)
+// ==========================================
+
+function xpParaProximoNivel(nivel) {
+  return 100 + (nivel - 1) * 50;
+}
+
+function calcularNivelPorXp(xpTotal) {
+  let nivel = 1;
+  let xpRestante = xpTotal;
+
+  while (xpRestante >= xpParaProximoNivel(nivel)) {
+    xpRestante -= xpParaProximoNivel(nivel);
+    nivel++;
+  }
+
+  return {
+    nivel,
+    xpAtualNoNivel: xpRestante,
+    xpNecessario: xpParaProximoNivel(nivel)
+  };
+}
+
+function calcularPatente(elo) {
+  if (elo >= 8000) return 'Kaotico';
+  if (elo >= 5800) return 'Mestre';
+  if (elo >= 4700) return 'Diamante';
+  if (elo >= 3500) return 'Platina';
+  if (elo >= 2200) return 'Ouro';
+  if (elo >= 1000) return 'Prata';
+  return 'Bronze';
+}
+
+// ==========================================
+// AUTENTICAÇÃO E PERFIL NO FIRESTORE
+// ==========================================
+
+async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', avatarFallback = '') {
+  if (!authAdmin || !db || !idToken) return null;
+
+  try {
+    const decoded = await authAdmin.verifyIdToken(idToken);
+    const uid = decoded.uid;
+    const userRef = db.collection('users').doc(uid);
+    const doc = await userRef.get();
+
+    if (!doc.exists) {
+      const novoPerfil = {
+        uid,
+        nome: (decoded.name || nomeFallback).slice(0, 12),
+        foto: decoded.picture || '',
+        avatarSeed: avatarFallback,
+        xp: 0,
+        nivel: 1,
+        vitorias: 0,
+        partidasJogadas: 0,
+        vitoriasLiga: 0,
+        vitoriasBoss: 0,
+        elo: 1000,
+        patente: 'Prata',
+        partidasRanqueadas: 0,
+        criadoEm: admin.firestore.FieldValue.serverTimestamp()
+      };
+      await userRef.set(novoPerfil);
+      return { ...novoPerfil, ...calcularNivelPorXp(0) };
+    }
+
+    const dados = doc.data();
+    return { ...dados, ...calcularNivelPorXp(dados.xp || 0) };
+  } catch (err) {
+    console.error('❌ Token inválido:', err.message);
+    return null;
+  }
+}
+
+// ==========================================
+// CONTROLE ANTI-FARM (MEMÓRIA DIÁRIA)
+// ==========================================
+
+// Mapa: "YYYY-MM-DD|uidA|uidB" -> quantidade de partidas juntos hoje
+const historicoConfrontosDia = new Map();
+
+function obterChaveDia() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function registrarECalcularMultiplicadorConfronto(uid, oponentesUids) {
+  if (oponentesUids.length === 0) return 1;
+
+  const hoje = obterChaveDia();
+  let maiorRepeticao = 0;
+
+  oponentesUids.forEach((opUid) => {
+    const [a, b] = [uid, opUid].sort();
+    const chave = `${hoje}|${a}|${b}`;
+    const atual = (historicoConfrontosDia.get(chave) || 0) + 1;
+    historicoConfrontosDia.set(chave, atual);
+    if (atual > maiorRepeticao) maiorRepeticao = atual;
+  });
+
+  // Retorno decrescente: 1ª a 3ª = 100%, 4ª = 50%, 5ª+ = 0%
+  if (maiorRepeticao <= 3) return 1.0;
+  if (maiorRepeticao === 4) return 0.5;
+  return 0.0;
+}
+
+// ==========================================
+// DISTRIBUIÇÃO DE XP COM TRAVAS ANTI-CHEAT
+// ==========================================
+
+async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', podioLiga = [] }) {
+  if (!db) return {};
+
+  const duracaoSegundos = sala.iniciadaEm ? Math.floor((Date.now() - sala.iniciadaEm) / 1000) : 0;
+  const totalJogadas = sala.totalJogadas || 0;
+
+  // Trava 1: Tempo mínimo (60s) e jogadas mínimas (15)
+  if (duracaoSegundos < 60 || totalJogadas < 15) {
+    return { motivoBloqueio: 'Partida muito curta para gerar XP (mín. 60s e 15 jogadas).' };
+  }
+
+  const humanosLogados = sala.jogadores.filter(j => !j.isBot && j.uid);
+  if (humanosLogados.length === 0) return {};
+
+  // Trava 2: Detectar IPs repetidos na sala
+  const contagemIps = {};
+  humanosLogados.forEach(j => {
+    if (j.ip) contagemIps[j.ip] = (contagemIps[j.ip] || 0) + 1;
+  });
+
+  const resultadosXp = {};
+
+  for (const jogador of humanosLogados) {
+    // Não premia quem ficou offline
+    if (jogador.offline) continue;
+
+    const venceu = vencedoresIds.includes(jogador.id);
+    let xpBase = venceu ? 100 : 25;
+
+    // Bônus da Liga do Kaos
+    if (tipo === 'liga') {
+      const entradaPodio = podioLiga.find(p => p.ids.includes(jogador.id));
+      if (entradaPodio?.lugar === 1) xpBase = 200;
+      else if (entradaPodio?.lugar === 2) xpBase = 130;
+      else if (entradaPodio?.lugar === 3) xpBase = 80;
+      else xpBase = 35;
+    }
+
+    let multiplicador = 1.0;
+    let aviso = '';
+
+    // Trava 3: Partida solo contra bots ou só contra convidados
+    const outrosLogados = humanosLogados.filter(j => j.uid !== jogador.uid);
+    if (outrosLogados.length === 0) {
+      multiplicador *= 0.25;
+      aviso = 'XP reduzido (partida sem outros jogadores logados)';
+    }
+
+    // Trava 4: Mesmo IP detectado na sala
+    if (jogador.ip && contagemIps[jogador.ip] > 1) {
+      multiplicador *= 0.25;
+      aviso = 'XP reduzido (múltiplas contas na mesma rede)';
+    }
+
+    // Trava 5: Retorno decrescente contra os mesmos oponentes hoje
+    if (outrosLogados.length > 0) {
+      const multConfronto = registrarECalcularMultiplicadorConfronto(
+        jogador.uid,
+        outrosLogados.map(j => j.uid)
+      );
+      multiplicador *= multConfronto;
+      if (multConfronto === 0) aviso = 'Limite diário de XP atingido contra estes oponentes';
+    }
+
+    const xpGanho = Math.round(xpBase * multiplicador);
+
+    try {
+      const userRef = db.collection('users').doc(jogador.uid);
+      const doc = await userRef.get();
+      if (!doc.exists) continue;
+
+      const dadosAtuais = doc.data();
+      const novoXpTotal = (dadosAtuais.xp || 0) + xpGanho;
+      const infoNivel = calcularNivelPorXp(novoXpTotal);
+
+      const atualizacao = {
+        xp: novoXpTotal,
+        nivel: infoNivel.nivel,
+        partidasJogadas: admin.firestore.FieldValue.increment(1),
+        vitorias: venceu ? admin.firestore.FieldValue.increment(1) : (dadosAtuais.vitorias || 0)
+      };
+
+      if (venceu && tipo === 'liga') {
+        atualizacao.vitoriasLiga = admin.firestore.FieldValue.increment(1);
+      }
+      if (venceu && sala.regras === 'boss') {
+        atualizacao.vitoriasBoss = admin.firestore.FieldValue.increment(1);
+      }
+
+      await userRef.update(atualizacao);
+
+      resultadosXp[jogador.id] = {
+        xpGanho,
+        novoXpTotal,
+        subiuDeNivel: infoNivel.nivel > (dadosAtuais.nivel || 1),
+        ...infoNivel,
+        aviso
+      };
+    } catch (err) {
+      console.error(`Erro ao salvar XP de ${jogador.uid}:`, err.message);
+    }
+  }
+
+  return resultadosXp;
+}
+
+module.exports = {
+  verificarTokenEBuscarPerfil,
+  processarXpPartida,
+  calcularNivelPorXp,
+  calcularPatente
+};
