@@ -171,31 +171,37 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
 
   for (const jogador of humanosLogados) {
     if (jogador.offline) continue;
-
+    
     const venceu = vencedoresIds.includes(jogador.id);
+    const outrosLogados = humanosLogados.filter(j => j.uid !== jogador.uid);
+    const soloContraBots = outrosLogados.length === 0;
+
     let xpBase = venceu ? 100 : 25;
-
-    if (tipo === 'liga') {
-      const entradaPodio = podioLiga.find(p => p.ids.includes(jogador.id));
-      if (entradaPodio?.lugar === 1) xpBase = 200;
-      else if (entradaPodio?.lugar === 2) xpBase = 130;
-      else if (entradaPodio?.lugar === 3) xpBase = 80;
-      else xpBase = 35;
-    }
-
     let multiplicador = 1.0;
     let aviso = '';
 
-    // Trava 3: Partida solo contra bots ou só contra convidados
-    const outrosLogados = humanosLogados.filter(j => j.uid !== jogador.uid);
-    if (outrosLogados.length === 0) {
-      multiplicador *= 0.25;
+    if (tipo === 'liga') {
+      const entradaPodio = podioLiga.find(p => p.ids.includes(jogador.id));
+      if (soloContraBots) {
+        if (entradaPodio?.lugar === 1) xpBase = 50;
+        else if (entradaPodio?.lugar === 2) xpBase = 25;
+        else if (entradaPodio?.lugar === 3) xpBase = 10;
+        else xpBase = 0;
+        aviso = 'XP reduzido (Liga sem outros jogadores logados)';
+      } else {
+        if (entradaPodio?.lugar === 1) xpBase = 200;
+        else if (entradaPodio?.lugar === 2) xpBase = 130;
+        else if (entradaPodio?.lugar === 3) xpBase = 80;
+        else xpBase = 35;
+      }
+    } else if (soloContraBots) {
+      // Trava 3: Partida normal solo contra bots ou só contra convidados (10 XP vitória)
+      multiplicador *= 0.10;
       aviso = 'XP reduzido (partida sem outros jogadores logados)';
     }
-
     // Trava 4: Mesmo IP detectado na sala
     if (jogador.ip && contagemIps[jogador.ip] > 1) {
-      multiplicador *= 0.25;
+      multiplicador *= 0.05;
       aviso = 'XP reduzido (múltiplas contas na mesma rede)';
     }
 
