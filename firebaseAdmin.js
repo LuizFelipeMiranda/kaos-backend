@@ -96,8 +96,8 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         partidasJogadas: 0,
         vitoriasLiga: 0,
         vitoriasBoss: 0,
-        elo: 1000,
-        patente: 'Prata',
+        elo: 0,
+        patente: 'Bronze',
         partidasRanqueadas: 0,
         criadoEm: FieldValue.serverTimestamp()
       };
