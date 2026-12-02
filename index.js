@@ -1121,7 +1121,10 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
   else if (cartas[0].originalValor === '+4') sala.comprasAcumuladas += (4 * cartas.length);
   else if (cartas[0].originalValor === '+6') sala.comprasAcumuladas += (6 * cartas.length);
 
-  const qtdNoves = cartas.filter(c => c.originalValor === '9').length;
+  const qtdNoves = ultima.originalValor === '9'
+    ? cartas.filter(c => c.originalValor === '9').length
+    : 0;
+
   if (qtdNoves > 0) {
     sala.eventoBateMesa = { ativo: true, jogadoresQueBateram: [], punicao: qtdNoves };
     io.to(sala.id).emit('iniciar_evento_nove');
