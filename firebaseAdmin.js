@@ -205,21 +205,21 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
     if (tipo === 'liga') {
       const entradaPodio = podioLiga.find(p => p.ids.includes(jogador.id));
       if (soloContraBots) {
-        if (entradaPodio?.lugar === 1) xpBase = 50;
-        else if (entradaPodio?.lugar === 2) xpBase = 25;
-        else if (entradaPodio?.lugar === 3) xpBase = 10;
-        else xpBase = 0;
+        if (entradaPodio?.lugar === 1) xpBase = 100;
+        else if (entradaPodio?.lugar === 2) xpBase = 60;
+        else if (entradaPodio?.lugar === 3) xpBase = 30;
+        else xpBase = 10;
         aviso = 'XP reduzido (Liga sem outros jogadores logados)';
       } else {
         if (entradaPodio?.lugar === 1) xpBase = 200;
-        else if (entradaPodio?.lugar === 2) xpBase = 130;
-        else if (entradaPodio?.lugar === 3) xpBase = 80;
+        else if (entradaPodio?.lugar === 2) xpBase = 150;
+        else if (entradaPodio?.lugar === 3) xpBase = 100;
         else xpBase = 35;
       }
     } else if (soloContraBots) {
-      // Trava 3: Partida normal solo contra bots ou só contra convidados (10 XP vitória)
-      multiplicador *= 0.10;
-      aviso = 'XP reduzido (partida sem outros jogadores logados)';
+      // Partida normal solo contra bots ou só contra convidados (50 XP vitória / 20 XP derrota)
+      xpBase = venceu ? 50 : 20;
+      aviso = 'XP reduzido (ganhe mais xp jogando contra jogadores logados)';
     }
 
     // Trava 4: Mesmo IP detectado na sala (em duplas RanKaos, permite parceiro na mesma rede)
