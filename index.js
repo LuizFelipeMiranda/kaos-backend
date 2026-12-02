@@ -2,7 +2,11 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const cors = require('cors');
-const { verificarTokenEBuscarPerfil, processarXpPartida } = require('./firebaseAdmin');
+const {
+  verificarTokenEBuscarPerfil,
+  processarXpPartida,
+  processarEloRanqueada
+} = require('./firebaseAdmin');
 
 const app = express();
 app.use(cors());
@@ -11,21 +15,29 @@ const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
-    origin: ["https://kaos-card-game.vercel.app", "http://localhost:5173"], 
+    origin: ["https://kaos-card-game.vercel.app", "http://localhost:5173"],
     methods: ["GET", "POST"]
   }
 });
 
 const AVATARES_BOTS = {
-  '[BOT] ALGA': 'bb3iel68',      // Feminino
-  '[BOT] LUNA': 'hcz57z9v&glassesVariant=variant02&glassesProbability=100',  // Feminino
-  '[BOT] BOTAS': 'it5qtaap&glassesVariant=variant02,variant04&glassesProbability=100',  // Masculino
-  '[BOT] VITE': 'g653042h',   // Masculino
-  '[BOT] RYSER': 's5weg9dw'    // Masculino
+  '[BOT] ALGA': 'bb3iel68',
+  '[BOT] LUNA': 'hcz57z9v&glassesVariant=variant02&glassesProbability=100',
+  '[BOT] BOTAS': 'it5qtaap&glassesVariant=variant02,variant04&glassesProbability=100',
+  '[BOT] VITE': 'g653042h',
+  '[BOT] RYSER': 's5weg9dw'
 };
 
 // Controle de sessões logadas (uid -> socket.id) para evitar mesma conta em 2 abas
 const usuariosOnline = new Map();
+
+// Filas separadas do RanKaos: chave = `${regras}_${formato}` -> array de códigos de pré-lobby
+const filasRanqueadas = {
+  kaos_pvp: [],
+  kaos_duplas: [],
+  kaos_aleatorio_pvp: [],
+  kaos_aleatorio_duplas: []
+};
 
 function obterIpSocket(socket) {
   const forwarded = socket.handshake.headers['x-forwarded-for'];
@@ -37,7 +49,7 @@ function criarBaralho(regras = 'kaos') {
   const cores = ['vermelho', 'azul', 'verde', 'amarelo'];
   const valoresNormaisBase = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'bloqueio', 'inverter', '+2'];
   const valoresNormais = (regras === 'casual' || regras === 'boss' || regras === 'kaos_aleatorio') ? valoresNormaisBase : [...valoresNormaisBase, '+3'];
-  
+
   let baralho = [];
 
   cores.forEach(cor => {
@@ -53,7 +65,7 @@ function criarBaralho(regras = 'kaos') {
     baralho.push({ id: Math.random().toString(36).substring(2, 10), cor: 'preto', valor: '+4', originalCor: 'preto', originalValor: '+4' });
     if (regras !== 'casual' && regras !== 'boss' && regras !== 'kaos_aleatorio') baralho.push({ id: Math.random().toString(36).substring(2, 10), cor: 'preto', valor: 'espiar', originalCor: 'preto', originalValor: 'espiar' });
   }
-  
+
   if (regras !== 'casual' && regras !== 'boss' && regras !== 'kaos_aleatorio') {
     for (let i = 0; i < 2; i++) {
       baralho.push({ id: Math.random().toString(36).substring(2, 10), cor: 'preto', valor: '+6', originalCor: 'preto', originalValor: '+6' });
@@ -72,8 +84,8 @@ function criarBaralho(regras = 'kaos') {
 
 function garantirBaralho(sala, qtdNecessaria) {
   if (sala.baralho.length < qtdNecessaria && sala.mesa.length > 1) {
-    const topo = sala.mesa.pop(); 
-    let cartasParaEmbaralhar = [...sala.mesa]; 
+    const topo = sala.mesa.pop();
+    let cartasParaEmbaralhar = [...sala.mesa];
     for (let i = cartasParaEmbaralhar.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [cartasParaEmbaralhar[i], cartasParaEmbaralhar[j]] = [cartasParaEmbaralhar[j], cartasParaEmbaralhar[i]];
@@ -87,17 +99,17 @@ function garantirBaralho(sala, qtdNecessaria) {
   if (sala.baralho.length < qtdNecessaria) {
     const faltam = qtdNecessaria - sala.baralho.length;
     const cores = ['vermelho', 'azul', 'verde', 'amarelo'];
-    
+
     for (let i = 0; i < faltam; i++) {
-      const num = Math.floor(Math.random() * 10).toString(); 
+      const num = Math.floor(Math.random() * 10).toString();
       const cor = cores[Math.floor(Math.random() * cores.length)];
-      
-      sala.baralho.unshift({ 
-        id: `emg_${Math.random().toString(36).substring(2, 10)}`, 
-        cor: cor, 
-        valor: num, 
-        originalCor: cor, 
-        originalValor: num 
+
+      sala.baralho.unshift({
+        id: `emg_${Math.random().toString(36).substring(2, 10)}`,
+        cor: cor,
+        valor: num,
+        originalCor: cor,
+        originalValor: num
       });
     }
   }
@@ -120,7 +132,7 @@ const obterInfoJogadores = (sala) => sala.jogadores.map(j => ({
   id: j.id,
   nome: j.nome,
   avatar: j.avatar,
-  qtdCartas: j.mao ? j.mao.length : 0, 
+  qtdCartas: j.mao ? j.mao.length : 0,
   vitorias: j.vitorias || 0,
   pontos: j.pontos || 0,
   posicaoPodio: j.posicaoPodio || null,
@@ -129,6 +141,8 @@ const obterInfoJogadores = (sala) => sala.jogadores.map(j => ({
   isBoss: j.isBoss || false,
   nivel: j.nivel || null,
   patente: j.patente || null,
+  elo: j.elo || 0,
+  pronto: Boolean(j.pronto),
   logado: Boolean(j.uid)
 }));
 
@@ -138,13 +152,268 @@ const emitirConfigSala = (sala) => {
     formato: sala.formato,
     totalPartidas: sala.totalPartidas,
     partidaAtual: sala.partidaAtual,
-    modoLiga: sala.modoLiga,
+    modoLiga: Boolean(sala.modoLiga),
     nomeLiga: sala.nomeLiga,
     emDesempate: sala.emDesempate || false,
     nomesEmpatados: sala.nomesEmpatados || [],
-    ligaFinalizada: sala.ligaFinalizada || false
+    ligaFinalizada: sala.ligaFinalizada || false,
+    modoRanqueada: Boolean(sala.modoRanqueada),
+    emFila: Boolean(sala.emFila)
   });
 };
+
+// ==========================================
+// FUNÇÕES DE MATCHMAKING DO RANKAOS
+// ==========================================
+
+function obterChaveFila(regras, formato) {
+  return `${regras}_${formato}`;
+}
+
+function notificarFila(chaveFila) {
+  const fila = filasRanqueadas[chaveFila];
+  if (!fila) return;
+
+  // Limpa pré-lobbies inválidos
+  filasRanqueadas[chaveFila] = fila.filter(codigo => salas[codigo] && salas[codigo].emFila);
+  const totalJogadoresNaFila = filasRanqueadas[chaveFila].reduce(
+    (acc, codigo) => acc + (salas[codigo]?.jogadores.length || 0),
+    0
+  );
+
+  filasRanqueadas[chaveFila].forEach(codigo => {
+    io.to(codigo).emit('status_fila_ranqueada', {
+      emFila: true,
+      naFila: totalJogadoresNaFila,
+      necessario: 4
+    });
+  });
+}
+
+function sairDaFilaRanqueada(sala) {
+  if (!sala || !sala.modoRanqueada) return;
+  const chave = obterChaveFila(sala.regras, sala.formato);
+  if (filasRanqueadas[chave]) {
+    filasRanqueadas[chave] = filasRanqueadas[chave].filter(c => c !== sala.id);
+    notificarFila(chave);
+  }
+  sala.emFila = false;
+  io.to(sala.id).emit('status_fila_ranqueada', {
+    emFila: false,
+    naFila: 0,
+    necessario: 4
+  });
+  emitirConfigSala(sala);
+}
+
+function tentarFormarPartidaRanqueada(chaveFila) {
+  const fila = filasRanqueadas[chaveFila];
+  if (!fila) return;
+
+  // Filtra pré-lobbies ainda válidos
+  filasRanqueadas[chaveFila] = fila.filter(c => salas[c] && salas[c].emFila);
+  const filaAtual = filasRanqueadas[chaveFila];
+
+  const isDuplas = chaveFila.endsWith('_duplas');
+  const qtdPreLobbiesNecessarios = isDuplas ? 2 : 4;
+
+  if (filaAtual.length < qtdPreLobbiesNecessarios) {
+    notificarFila(chaveFila);
+    return;
+  }
+
+  const codigosSelecionados = filaAtual.splice(0, qtdPreLobbiesNecessarios);
+  const preLobbies = codigosSelecionados.map(c => salas[c]);
+
+  const regras = preLobbies[0].regras;
+  const formato = preLobbies[0].formato;
+  const codigoPartida = `RK${Math.floor(1000 + Math.random() * 9000)}`;
+
+  let jogadoresPartida = [];
+
+  if (isDuplas) {
+    // Alterna as duplas para parceiros ficarem frente a frente: [D1_A, D2_A, D1_B, D2_B]
+    const d1 = preLobbies[0].jogadores;
+    const d2 = preLobbies[1].jogadores;
+    const ordenados = [
+      { ...d1[0], preLobbyId: preLobbies[0].id, corEquipe: '#ff4757' },
+      { ...d2[0], preLobbyId: preLobbies[1].id, corEquipe: '#3498db' },
+      { ...d1[1], preLobbyId: preLobbies[0].id, corEquipe: '#ff4757' },
+      { ...d2[1], preLobbyId: preLobbies[1].id, corEquipe: '#3498db' }
+    ];
+    jogadoresPartida = ordenados.map(j => ({
+      ...j,
+      mao: [],
+      disseUno: false,
+      vitorias: 0,
+      pontos: 0,
+      posicaoPodio: null,
+      offline: false,
+      abandonou: false,
+      isBoss: false,
+      pronto: false
+    }));
+  } else {
+    jogadoresPartida = preLobbies.map(pl => ({
+      ...pl.jogadores[0],
+      preLobbyId: pl.id,
+      mao: [],
+      disseUno: false,
+      vitorias: 0,
+      pontos: 0,
+      posicaoPodio: null,
+      offline: false,
+      abandonou: false,
+      corEquipe: null,
+      isBoss: false,
+      pronto: false
+    }));
+  }
+
+  // Atualiza os pré-lobbies originais (mantidos vivos para retorno ao fim da partida)
+  preLobbies.forEach(pl => {
+    pl.emFila = false;
+    pl.status = 'em_partida_ranqueada';
+    pl.jogadores.forEach(j => { j.pronto = false; });
+  });
+
+  // Cria a sala da partida RanKaos
+  salas[codigoPartida] = {
+    id: codigoPartida,
+    status: 'encontrada',
+    regras,
+    formato,
+    modoLiga: false,
+    nomeLiga: '',
+    totalPartidas: 1,
+    partidaAtual: 1,
+    ligaFinalizada: false,
+    emDesempate: false,
+    empatadosIds: [],
+    nomesEmpatados: [],
+    podioAtual: [],
+    modoRanqueada: true,
+    emFila: false,
+    resolvendoEfeitoCarta: null,
+    eventoAleatorioEmCurso: false,
+    iniciadaEm: null,
+    totalJogadas: 0,
+    jogadores: jogadoresPartida
+  };
+
+  const salaPartida = salas[codigoPartida];
+
+  // Move todos os 4 sockets para a sala da partida
+  jogadoresPartida.forEach(j => {
+    const sock = io.sockets.sockets.get(j.id);
+    if (sock) {
+      sock.join(codigoPartida);
+    }
+  });
+
+  // Notifica os demais que ainda ficaram na fila
+  notificarFila(chaveFila);
+
+  // Dispara o aviso de Partida Encontrada por 3 segundos
+  io.to(codigoPartida).emit('partida_ranqueada_encontrada', {
+    codigoSala: codigoPartida,
+    regras,
+    formato,
+    jogadores: obterInfoJogadores(salaPartida)
+  });
+
+  setTimeout(() => {
+    if (!salas[codigoPartida]) return;
+    iniciarFluxoPartida(salaPartida);
+  }, 3000);
+}
+
+function entrarNaFilaRanqueada(sala) {
+  if (!sala || !sala.modoRanqueada || sala.emFila) return;
+  const chave = obterChaveFila(sala.regras, sala.formato);
+  if (!filasRanqueadas[chave]) filasRanqueadas[chave] = [];
+
+  sala.emFila = true;
+  if (!filasRanqueadas[chave].includes(sala.id)) {
+    filasRanqueadas[chave].push(sala.id);
+  }
+  emitirConfigSala(sala);
+  tentarFormarPartidaRanqueada(chave);
+}
+
+function iniciarFluxoPartida(sala) {
+  sala.podioAtual = [];
+  sala.resolvendoEfeitoCarta = null;
+  sala.eventoAleatorioEmCurso = false;
+  sala.jogadores.forEach(j => { j.posicaoPodio = null; });
+
+  if (sala.regras === 'boss') {
+    const sorteadoIndex = Math.floor(Math.random() * sala.jogadores.length);
+    sala.jogadores.forEach((j, i) => j.isBoss = (i === sorteadoIndex));
+    sala.jogadaBossAtiva = 1;
+    sala.pulosAcumulados = 0;
+    sala.turnoIndex = sorteadoIndex;
+  } else {
+    sala.turnoIndex = Math.floor(Math.random() * sala.jogadores.length);
+    sala.jogadores.forEach(j => j.isBoss = false);
+  }
+
+  sala.status = 'sorteando';
+  io.to(sala.id).emit('sorteando_primeiro_jogador', sala.jogadores[sala.turnoIndex].id);
+
+  setTimeout(() => {
+    if (!salas[sala.id]) return;
+    sala.status = 'jogando';
+    if (!sala.modoLiga || sala.partidaAtual === 1) {
+      sala.iniciadaEm = Date.now();
+      sala.totalJogadas = 0;
+    }
+    sala.baralho = criarBaralho(sala.regras);
+    sala.mesa = [];
+
+    sala.jogadores.forEach(jogador => {
+      const qtd = (sala.regras === 'boss' && jogador.isBoss) ? 20 : 7;
+      garantirBaralho(sala, qtd);
+      jogador.mao = sala.baralho.splice(0, qtd);
+      jogador.disseUno = false;
+    });
+
+    const indexCartaValida = sala.baralho.findIndex(c => !isNaN(c.valor) && c.cor !== 'preto');
+    let cartaTopo = sala.baralho.splice(indexCartaValida, 1)[0];
+    sala.mesa.push(cartaTopo);
+    sala.sentido = 1;
+    sala.comprouNestaRodada = false;
+    sala.comprasAcumuladas = 0;
+    sala.eventoBateMesa = { ativo: false, jogadoresQueBateram: [], punicao: 0 };
+
+    sala.jogadores.forEach(jogador => {
+      if (!jogador.isBot && !jogador.offline) {
+        io.to(jogador.id).emit('partida_iniciada', {
+          minhaMao: jogador.mao,
+          cartaMesa: cartaTopo,
+          turnoAtual: sala.jogadores[sala.turnoIndex].id,
+          sentido: sala.sentido,
+          comprouNestaRodada: sala.comprouNestaRodada,
+          comprasAcumuladas: sala.comprasAcumuladas,
+          infoJogadores: obterInfoJogadores(sala),
+          resetarTempo: true,
+          jogadaBossAtiva: sala.jogadaBossAtiva || 1
+        });
+      }
+    });
+
+    agendarTurnoBot(sala);
+    agendarTurnoSeguranca(sala);
+
+    if (sala.regras === 'kaos_aleatorio') {
+      agendarEventoAleatorio(sala);
+    }
+  }, 3500);
+}
+
+// ==========================================
+// DISTRIBUIÇÃO DE XP E ELO
+// ==========================================
 
 async function distribuirXpEAtualizarPerfis(sala, opcoes) {
   try {
@@ -186,12 +455,56 @@ async function distribuirXpEAtualizarPerfis(sala, opcoes) {
   }
 }
 
+async function distribuirEloRanqueada(sala, opcoes) {
+  if (!sala.modoRanqueada) return;
+  try {
+    const resultados = await processarEloRanqueada(sala, opcoes);
+    if (!resultados) return;
+
+    if (resultados.motivoBloqueio) {
+      sala.jogadores.forEach(j => {
+        if (!j.isBot && j.uid && !j.offline) {
+          io.to(j.id).emit('elo_atualizado', { variacao: 0, aviso: resultados.motivoBloqueio });
+        }
+      });
+      return;
+    }
+
+    Object.entries(resultados).forEach(([socketId, res]) => {
+      const jogador = sala.jogadores.find(j => j.id === socketId);
+      if (jogador) {
+        jogador.elo = res.novoElo;
+        jogador.patente = res.novaPatente;
+      }
+
+      // Atualiza também no pré-lobby de origem, se existir
+      if (jogador?.preLobbyId && salas[jogador.preLobbyId]) {
+        const jogPreLobby = salas[jogador.preLobbyId].jogadores.find(p => p.id === socketId);
+        if (jogPreLobby) {
+          jogPreLobby.elo = res.novoElo;
+          jogPreLobby.patente = res.novaPatente;
+        }
+      }
+
+      const sock = io.sockets.sockets.get(socketId);
+      if (sock && sock.userProfile) {
+        sock.userProfile.elo = res.novoElo;
+        sock.userProfile.patente = res.novaPatente;
+        io.to(socketId).emit('perfil_atualizado', sock.userProfile);
+      }
+      io.to(socketId).emit('elo_atualizado', res);
+    });
+  } catch (err) {
+    console.error('Erro ao distribuir Elo:', err.message);
+  }
+}
+
 function emitirAtualizacao(sala, resetarTempo = true) {
   sala.jogadores.forEach(jogador => {
     if (!jogador.offline && !jogador.isBot) {
       io.to(jogador.id).emit('estado_atualizado', {
-        minhaMao: jogador.mao, cartaMesa: sala.mesa[sala.mesa.length - 1], 
-        turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido, 
+        minhaMao: jogador.mao, cartaMesa: sala.mesa[sala.mesa.length - 1],
+        turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido,
         comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas,
         infoJogadores: obterInfoJogadores(sala), resetarTempo: resetarTempo, jogadaBossAtiva: sala.jogadaBossAtiva || 1
       });
@@ -204,9 +517,9 @@ function emitirAtualizacao(sala, resetarTempo = true) {
     setTimeout(() => {
       if (salas[sala.id] && salas[sala.id].status === 'jogando') {
         const alvo = salas[sala.id].jogadores.find(j => j.id === humanoVulneravel.id);
-        if (alvo && !alvo.posicaoPodio && alvo.mao.length === 1 && !alvo.disseUno) efetuarKaos(salas[sala.id], algumBot); 
+        if (alvo && !alvo.posicaoPodio && alvo.mao.length === 1 && !alvo.disseUno) efetuarKaos(salas[sala.id], algumBot);
       }
-    }, 1500); 
+    }, 1500);
   }
 
   if (sala.botTimer) clearTimeout(sala.botTimer);
@@ -224,8 +537,8 @@ function emitirAtualizacao(sala, resetarTempo = true) {
 function agendarEventoAleatorio(sala) {
   if (sala.status !== 'jogando' || sala.regras !== 'kaos_aleatorio') return;
   if (sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
-  
-  sala.eventoAleatorioTimer = setTimeout(() => dispararEventoAleatorio(sala), 50000); 
+
+  sala.eventoAleatorioTimer = setTimeout(() => dispararEventoAleatorio(sala), 50000);
 }
 
 function dispararEventoAleatorio(sala) {
@@ -238,7 +551,7 @@ function dispararEventoAleatorio(sala) {
   }
 
   sala.eventoAleatorioEmCurso = true;
-  
+
   if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
   if (sala.botTimer) clearTimeout(sala.botTimer);
 
@@ -266,10 +579,10 @@ function dispararEventoAleatorio(sala) {
     executarEventoAleatorio(sala, evento.id);
     sala.eventoAleatorioEmCurso = false;
     io.to(sala.id).emit('evento_aleatorio_concluido');
-    
+
     if (sala.status === 'jogando') {
       emitirAtualizacao(sala, true);
-      agendarEventoAleatorio(sala); 
+      agendarEventoAleatorio(sala);
     }
   }, 5000);
 }
@@ -334,15 +647,15 @@ function executarEventoAleatorio(sala, eventoId) {
       }
 
       if (!cartaEncontrada) {
-        const tipo = Math.random() > 0.5 ? '+2' : '+4'; 
+        const tipo = Math.random() > 0.5 ? '+2' : '+4';
         const cor = tipo === '+4' ? 'preto' : ['vermelho', 'azul', 'verde', 'amarelo'][Math.floor(Math.random() * 4)];
-        
-        cartaEncontrada = { 
-          id: `emg_pres_${Math.random().toString(36).substring(2, 10)}`, 
-          cor: cor, 
-          valor: tipo, 
-          originalCor: cor, 
-          originalValor: tipo 
+
+        cartaEncontrada = {
+          id: `emg_pres_${Math.random().toString(36).substring(2, 10)}`,
+          cor: cor,
+          valor: tipo,
+          originalCor: cor,
+          originalValor: tipo
         };
       }
 
@@ -353,7 +666,7 @@ function executarEventoAleatorio(sala, eventoId) {
     ativos.forEach(j => {
       if (j.mao.length > 1) {
         const qtdDescarte = Math.floor(j.mao.length / 2);
-        
+
         for (let i = 0; i < qtdDescarte; i++) {
           const randomIndex = Math.floor(Math.random() * j.mao.length);
           const carta = j.mao.splice(randomIndex, 1)[0];
@@ -363,7 +676,7 @@ function executarEventoAleatorio(sala, eventoId) {
         }
       }
     });
-    
+
     for (let i = todasDescartadas.length - 1; i > 0; i--) {
       const k = Math.floor(Math.random() * (i + 1));
       [todasDescartadas[i], todasDescartadas[k]] = [todasDescartadas[k], todasDescartadas[i]];
@@ -397,10 +710,10 @@ function avancarTurno(sala, pulosExtras = 0) {
   if (sala.regras === 'boss' && jogadorAtual.isBoss) {
     if (sala.jogadaBossAtiva === 1) {
       sala.jogadaBossAtiva = 2;
-      sala.pulosAcumulados = (sala.pulosAcumulados || 0) + pulosExtras; 
-      sala.comprouNestaRodada = false; 
+      sala.pulosAcumulados = (sala.pulosAcumulados || 0) + pulosExtras;
+      sala.comprouNestaRodada = false;
       emitirAtualizacao(sala, true);
-      return; 
+      return;
     } else {
       sala.jogadaBossAtiva = 1;
       sala.pulosAcumulados = 0;
@@ -411,9 +724,9 @@ function avancarTurno(sala, pulosExtras = 0) {
 
   sala.turnoIndex = proximoIndexAtivo(sala, sala.turnoIndex, pulosTotal);
   sala.comprouNestaRodada = false;
-  
+
   if (sala.regras === 'boss' && sala.jogadores[sala.turnoIndex].isBoss) sala.jogadaBossAtiva = 1;
-  
+
   emitirAtualizacao(sala, true);
 }
 
@@ -533,7 +846,7 @@ function agendarTurnoSeguranca(sala) {
   if (sala.status !== 'jogando') return;
   const jogadorAtual = sala.jogadores[sala.turnoIndex];
   if (!jogadorAtual) return;
-  sala.turnoTimer = setTimeout(() => estourarTempo(sala, jogadorAtual), 25000); 
+  sala.turnoTimer = setTimeout(() => estourarTempo(sala, jogadorAtual), 25000);
 }
 
 function agendarTurnoBot(sala) {
@@ -568,7 +881,7 @@ function executarTurnoBot(sala, bot) {
     let novaCor = null, alvoTroca = null, alvoOpcao = null, alvoNumero = null;
     if (escolhida.cor === 'preto' && escolhida.valor !== 'escolher_numero') {
       const contagem = { 'vermelho': 0, 'azul': 0, 'verde': 0, 'amarelo': 0 };
-      bot.mao.forEach(c => { if(contagem[c.cor] !== undefined) contagem[c.cor]++ });
+      bot.mao.forEach(c => { if (contagem[c.cor] !== undefined) contagem[c.cor]++; });
       novaCor = Object.keys(contagem).reduce((a, b) => contagem[a] > contagem[b] ? a : b);
     }
     if (escolhida.valor === '0' || escolhida.valor === 'espiar') {
@@ -588,7 +901,7 @@ function executarTurnoBot(sala, bot) {
 
 function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alvoNumero) {
   if (!sala || sala.status !== 'jogando' || !jogador || jogador.posicaoPodio || sala.jogadores[sala.turnoIndex].id !== jogador.id) return;
-  
+
   sala.resolvendoEfeitoCarta = null;
 
   if (sala.eventoAleatorioEmCurso) {
@@ -601,7 +914,7 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
   const cartaMesa = sala.mesa[sala.mesa.length - 1];
   const primeiraCarta = cartas[0];
   const isEfeito = ['bloqueio', 'inverter', '+2', '+3', '+4', '+6', 'espiar', 'igualar', 'reinicio', 'escolher_numero', 'coringa'].includes(primeiraCarta.originalValor);
-  
+
   if (!(primeiraCarta.cor === 'preto' || primeiraCarta.cor === cartaMesa.cor || primeiraCarta.valor === cartaMesa.valor || (cartaMesa.originalValor === 'escolher_numero' && isEfeito))) {
     return io.to(jogador.id).emit('erro', 'A primeira carta não combina com a mesa!');
   }
@@ -694,12 +1007,12 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
         }
       }
     } else {
-      // === MODO NORMAL (SEM LIGA) ===
+      // === MODO NORMAL OU RANKAOS ===
       sala.status = 'finalizado';
       sala.eventoAleatorioEmCurso = false;
-      if(sala.botTimer) clearTimeout(sala.botTimer);
-      if(sala.turnoTimer) clearTimeout(sala.turnoTimer);
-      if(sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
+      if (sala.botTimer) clearTimeout(sala.botTimer);
+      if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
+      if (sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
 
       let vencedoresIds = [jogador.id];
 
@@ -722,12 +1035,15 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
         }
         io.to(sala.id).emit('fim_de_jogo', `${jogador.nome} & ${parceiro ? parceiro.nome : 'Parceiro'}`);
       } else {
-        jogador.vitorias = (jogador.vitorias || 0) + 1; 
+        jogador.vitorias = (jogador.vitorias || 0) + 1;
         io.to(sala.id).emit('fim_de_jogo', jogador.nome);
       }
 
       io.to(sala.id).emit('atualizar_jogadores', obterInfoJogadores(sala));
       distribuirXpEAtualizarPerfis(sala, { vencedoresIds, tipo: 'normal' });
+      if (sala.modoRanqueada) {
+        distribuirEloRanqueada(sala, { vencedoresIds });
+      }
       return;
     }
   }
@@ -742,7 +1058,7 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
   }
 
   let pulosExtras = 0;
-  if (cartas[0].originalValor === 'inverter') { if (cartas.length % 2 !== 0) sala.sentido *= -1; } 
+  if (cartas[0].originalValor === 'inverter') { if (cartas.length % 2 !== 0) sala.sentido *= -1; }
   else if (cartas[0].originalValor === 'bloqueio') { pulosExtras = cartas.length; }
 
   const temEspiar = cartas.some(c => c.originalValor === 'espiar');
@@ -755,13 +1071,13 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
     if (alvoOpcao === 'menor') {
       const menor = Math.min(...ativos.map(j => j.mao.length));
       let removidas = [];
-      ativos.forEach(j => { while(j.mao.length > menor) removidas.push(j.mao.pop()); });
+      ativos.forEach(j => { while (j.mao.length > menor) removidas.push(j.mao.pop()); });
       removidas.forEach(c => { c.cor = c.originalCor; c.valor = c.originalValor; });
       sala.baralho = removidas.concat(sala.baralho);
       io.to(sala.id).emit('erro', `Igualdade feita pela MENOR mão (${menor} cartas)!`);
     } else {
       const maior = Math.max(...ativos.map(j => j.mao.length));
-      ativos.forEach(j => { garantirBaralho(sala, maior - j.mao.length); while(j.mao.length < maior && sala.baralho.length > 0) j.mao.push(sala.baralho.pop()); });
+      ativos.forEach(j => { garantirBaralho(sala, maior - j.mao.length); while (j.mao.length < maior && sala.baralho.length > 0) j.mao.push(sala.baralho.pop()); });
       io.to(sala.id).emit('erro', `Igualdade feita pela MAIOR mão (${maior} cartas)!`);
     }
   }
@@ -795,7 +1111,7 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
   else if (cartas[0].originalValor === '+4') sala.comprasAcumuladas += (4 * cartas.length);
   else if (cartas[0].originalValor === '+6') sala.comprasAcumuladas += (6 * cartas.length);
 
-  const qtdNoves = cartas.filter(c => c.originalValor === '9').length; 
+  const qtdNoves = cartas.filter(c => c.originalValor === '9').length;
   if (qtdNoves > 0) {
     sala.eventoBateMesa = { ativo: true, jogadoresQueBateram: [], punicao: qtdNoves };
     io.to(sala.id).emit('iniciar_evento_nove');
@@ -816,19 +1132,19 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
 function efetuarCompra(sala, jogador) {
   if (!sala || sala.status !== 'jogando' || !jogador || jogador.posicaoPodio || sala.jogadores[sala.turnoIndex].id !== jogador.id || sala.comprouNestaRodada) return;
   if (sala.eventoBateMesa && sala.eventoBateMesa.ativo) return;
-  
+
   const qtdParaComprar = sala.comprasAcumuladas > 0 ? sala.comprasAcumuladas : 1;
   garantirBaralho(sala, qtdParaComprar);
-  
+
   for (let i = 0; i < qtdParaComprar; i++) { if (sala.baralho.length > 0) jogador.mao.push(sala.baralho.pop()); }
   jogador.disseUno = false;
-  
-  if (sala.comprasAcumuladas > 0) { 
-    sala.comprasAcumuladas = 0; 
+
+  if (sala.comprasAcumuladas > 0) {
+    sala.comprasAcumuladas = 0;
     avancarTurno(sala, 0);
-  } else { 
-    sala.comprouNestaRodada = true; 
-    emitirAtualizacao(sala, false); 
+  } else {
+    sala.comprouNestaRodada = true;
+    emitirAtualizacao(sala, false);
   }
 }
 
@@ -841,18 +1157,18 @@ function efetuarPassagem(sala, jogador) {
 function efetuarBaterMesa(sala, jogador) {
   if (!sala || !sala.eventoBateMesa || !sala.eventoBateMesa.ativo || jogador.posicaoPodio) return;
   if (sala.eventoBateMesa.jogadoresQueBateram.includes(jogador.id)) return;
-  
+
   sala.eventoBateMesa.jogadoresQueBateram.push(jogador.id);
   const jogadoresAtivos = sala.jogadores.filter(j => !j.posicaoPodio);
-  
+
   if (sala.eventoBateMesa.jogadoresQueBateram.length >= jogadoresAtivos.length - 1) {
     const lerdinho = jogadoresAtivos.find(j => !sala.eventoBateMesa.jogadoresQueBateram.includes(j.id));
     if (lerdinho) {
       garantirBaralho(sala, sala.eventoBateMesa.punicao);
       for (let i = 0; i < sala.eventoBateMesa.punicao; i++) { if (sala.baralho.length > 0) lerdinho.mao.push(sala.baralho.pop()); }
-      sala.eventoBateMesa.ativo = false; 
+      sala.eventoBateMesa.ativo = false;
       io.to(sala.id).emit('fim_evento_nove', { perdedor: lerdinho.nome, cartasCompradas: sala.eventoBateMesa.punicao });
-      emitirAtualizacao(sala, true); 
+      emitirAtualizacao(sala, true);
     }
   }
 }
@@ -861,7 +1177,7 @@ function efetuarKaos(sala, denunciante) {
   if (!sala || sala.status !== 'jogando' || !denunciante || denunciante.posicaoPodio) return;
   let denunciouAlguem = false;
   let nomesInfratores = [];
-  
+
   sala.jogadores.forEach(j => {
     if (!j.posicaoPodio && j.mao.length === 1 && !j.disseUno && j.id !== denunciante.id) {
       garantirBaralho(sala, 1);
@@ -872,14 +1188,14 @@ function efetuarKaos(sala, denunciante) {
 
   if (denunciouAlguem) {
     io.to(sala.id).emit('erro', `Aviso: ${nomesInfratores.join(', ')} esqueceu de gritar KAOS e comprou 1 carta!`);
-    emitirAtualizacao(sala, false); 
+    emitirAtualizacao(sala, false);
   } else if (denunciante.mao.length === 1) {
     denunciante.disseUno = true;
     io.to(sala.id).emit('erro', `${denunciante.nome} GRITOU KAOS!`);
   } else if (denunciante.mao.length === 2 && sala.jogadores[sala.turnoIndex].id === denunciante.id) {
     denunciante.disseUno = true; io.to(sala.id).emit('erro', `${denunciante.nome} GRITOU KAOS!`);
-  } else { 
-    io.to(denunciante.id).emit('erro', `Ninguém para denunciar!`); 
+  } else {
+    io.to(denunciante.id).emit('erro', `Ninguém para denunciar!`);
   }
 }
 
@@ -919,21 +1235,157 @@ io.on('connection', (socket) => {
           sala.resolvendoEfeitoCarta = null;
         }
         const jogador = sala.jogadores[index];
-        if (sala.status === 'jogando' || sala.status === 'sorteando') {
+
+        // Se estava em fila no RanKaos, tira da fila
+        if (sala.modoRanqueada && sala.emFila) {
+          sairDaFilaRanqueada(sala);
+        }
+
+        if (sala.status === 'jogando' || sala.status === 'sorteando' || sala.status === 'encontrada') {
           jogador.offline = true;
+          if (sala.modoRanqueada) {
+            jogador.abandonou = true;
+          }
           io.to(codigoSala).emit('erro', `Aviso: ${jogador.nome} perdeu a conexão!`);
           io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
-        } else { sala.jogadores.splice(index, 1); }
+        } else {
+          sala.jogadores.splice(index, 1);
+          // No pré-lobby RanKaos, reseta pronto de quem ficou
+          if (sala.modoRanqueada) {
+            sala.jogadores.forEach(j => { j.pronto = false; });
+          }
+        }
+
         if (!sala.jogadores.some(j => !j.isBot && !j.offline)) {
           if (sala.botTimer) clearTimeout(sala.botTimer);
           if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
           if (sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
-          delete salas[codigoSala]; 
-        } else if (sala.status !== 'jogando' && sala.status !== 'sorteando') { io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala)); }
-        break; 
+          delete salas[codigoSala];
+        } else if (sala.status !== 'jogando' && sala.status !== 'sorteando' && sala.status !== 'encontrada') {
+          io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
+        }
       }
     }
   };
+
+  socket.on('criar_sala_ranqueada', ({ nomeJogador, avatar, regras = 'kaos', formato = 'pvp' }) => {
+    if (!socket.uid || !socket.userProfile) {
+      return socket.emit('erro', 'Faça login com o Google para jogar o RanKaos!');
+    }
+
+    const regrasValidas = regras === 'kaos_aleatorio' ? 'kaos_aleatorio' : 'kaos';
+    const formatoValido = formato === 'duplas' ? 'duplas' : 'pvp';
+    const codigoSala = Math.floor(1000 + Math.random() * 9000).toString();
+
+    salas[codigoSala] = {
+      id: codigoSala,
+      status: 'pre_lobby_ranqueada',
+      regras: regrasValidas,
+      formato: formatoValido,
+      modoLiga: false,
+      nomeLiga: '',
+      totalPartidas: 1,
+      partidaAtual: 1,
+      ligaFinalizada: false,
+      emDesempate: false,
+      empatadosIds: [],
+      nomesEmpatados: [],
+      podioAtual: [],
+      modoRanqueada: true,
+      emFila: false,
+      resolvendoEfeitoCarta: null,
+      eventoAleatorioEmCurso: false,
+      iniciadaEm: null,
+      totalJogadas: 0,
+      jogadores: [{
+        id: socket.id,
+        uid: socket.uid,
+        ip: obterIpSocket(socket),
+        nivel: socket.userProfile.nivel || 1,
+        patente: socket.userProfile.patente || 'Bronze',
+        elo: socket.userProfile.elo || 0,
+        nome: nomeJogador,
+        avatar,
+        isBot: false,
+        vitorias: 0,
+        pontos: 0,
+        posicaoPodio: null,
+        offline: false,
+        abandonou: false,
+        corEquipe: null,
+        isBoss: false,
+        pronto: false
+      }]
+    };
+
+    socket.join(codigoSala);
+    socket.emit('sala_criada', {
+      codigo: codigoSala,
+      modoLiga: false,
+      nomeLiga: '',
+      modoRanqueada: true,
+      regras: regrasValidas,
+      formato: formatoValido,
+      emFila: false
+    });
+    io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(salas[codigoSala]));
+    emitirConfigSala(salas[codigoSala]);
+  });
+
+  socket.on('alternar_pronto_ranqueada', (codigoSala) => {
+    const sala = salas[codigoSala];
+    if (!sala || !sala.modoRanqueada || sala.status !== 'pre_lobby_ranqueada') return;
+
+    const jogador = sala.jogadores.find(j => j.id === socket.id);
+    if (!jogador) return;
+
+    jogador.pronto = !jogador.pronto;
+    io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
+
+    const qtdNecessaria = sala.formato === 'duplas' ? 2 : 1;
+    const todosProntos = sala.jogadores.length === qtdNecessaria && sala.jogadores.every(j => j.pronto);
+
+    if (todosProntos) {
+      entrarNaFilaRanqueada(sala);
+    } else if (sala.emFila) {
+      sairDaFilaRanqueada(sala);
+    }
+  });
+
+  socket.on('voltar_pre_lobby_ranqueada', (codigoPartida) => {
+    const salaPartida = salas[codigoPartida];
+    if (!salaPartida || !salaPartida.modoRanqueada) return;
+
+    const jogador = salaPartida.jogadores.find(j => j.id === socket.id);
+    const preLobbyId = jogador?.preLobbyId;
+
+    socket.leave(codigoPartida);
+
+    if (preLobbyId && salas[preLobbyId]) {
+      const preLobby = salas[preLobbyId];
+      preLobby.status = 'pre_lobby_ranqueada';
+      preLobby.emFila = false;
+      const jogPre = preLobby.jogadores.find(j => j.id === socket.id);
+      if (jogPre) {
+        jogPre.pronto = false;
+        jogPre.nivel = socket.userProfile?.nivel || jogPre.nivel;
+        jogPre.patente = socket.userProfile?.patente || jogPre.patente;
+        jogPre.elo = socket.userProfile?.elo ?? jogPre.elo;
+      }
+
+      socket.join(preLobbyId);
+      socket.emit('retornou_pre_lobby_ranqueada', {
+        codigo: preLobbyId,
+        regras: preLobby.regras,
+        formato: preLobby.formato,
+        jogadores: obterInfoJogadores(preLobby)
+      });
+      io.to(preLobbyId).emit('atualizar_jogadores', obterInfoJogadores(preLobby));
+      emitirConfigSala(preLobby);
+    } else {
+      socket.emit('retornou_pre_lobby_ranqueada', null);
+    }
+  });
 
   socket.on('criar_sala', ({ nomeJogador, avatar, modoLiga = false, nomeLiga = '' }) => {
     const codigoSala = Math.floor(1000 + Math.random() * 9000).toString();
@@ -951,6 +1403,8 @@ io.on('connection', (socket) => {
       empatadosIds: [],
       nomesEmpatados: [],
       podioAtual: [],
+      modoRanqueada: false,
+      emFila: false,
       resolvendoEfeitoCarta: null,
       eventoAleatorioEmCurso: false,
       iniciadaEm: null,
@@ -961,6 +1415,7 @@ io.on('connection', (socket) => {
         ip: obterIpSocket(socket),
         nivel: socket.userProfile?.nivel || null,
         patente: socket.userProfile?.patente || null,
+        elo: socket.userProfile?.elo || 0,
         nome: nomeJogador,
         avatar,
         isBot: false,
@@ -968,8 +1423,10 @@ io.on('connection', (socket) => {
         pontos: 0,
         posicaoPodio: null,
         offline: false,
+        abandonou: false,
         corEquipe: null,
-        isBoss: false
+        isBoss: false,
+        pronto: false
       }]
     };
     socket.join(codigoSala);
@@ -980,13 +1437,59 @@ io.on('connection', (socket) => {
       totalPartidas: salas[codigoSala].totalPartidas,
       partidaAtual: salas[codigoSala].partidaAtual,
       emDesempate: false,
-      ligaFinalizada: false
+      ligaFinalizada: false,
+      modoRanqueada: false
     });
   });
 
   socket.on('entrar_sala', ({ codigoSala, nomeJogador, avatar }) => {
     const sala = salas[codigoSala];
     if (sala) {
+      // Fluxo exclusivo de entrada em pré-lobby RanKaos (Duplas)
+      if (sala.modoRanqueada && sala.status === 'pre_lobby_ranqueada') {
+        if (!socket.uid || !socket.userProfile) {
+          return socket.emit('erro', 'Faça login com o Google para jogar o RanKaos!');
+        }
+        if (sala.formato !== 'duplas') {
+          return socket.emit('erro', 'Esta sala RanKaos é Solo e não aceita convidados.');
+        }
+        if (sala.emFila) {
+          return socket.emit('erro', 'Esta dupla já está procurando partida!');
+        }
+        if (sala.jogadores.length >= 2) {
+          return socket.emit('erro', 'Esta dupla RanKaos já está completa (2/2)!');
+        }
+        if (sala.jogadores.some(j => j.uid === socket.uid)) {
+          return socket.emit('erro', 'Você já está nesta sala!');
+        }
+
+        sala.jogadores.push({
+          id: socket.id,
+          uid: socket.uid,
+          ip: obterIpSocket(socket),
+          nivel: socket.userProfile.nivel || 1,
+          patente: socket.userProfile.patente || 'Bronze',
+          elo: socket.userProfile.elo || 0,
+          nome: nomeJogador,
+          avatar,
+          isBot: false,
+          vitorias: 0,
+          pontos: 0,
+          posicaoPodio: null,
+          offline: false,
+          abandonou: false,
+          corEquipe: null,
+          isBoss: false,
+          pronto: false
+        });
+
+        socket.join(codigoSala);
+        io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
+        socket.emit('entrou_na_sala', codigoSala);
+        emitirConfigSala(sala);
+        return;
+      }
+
       const jogadorDesconectado = sala.jogadores.find(j => j.nome.toLowerCase().trim() === nomeJogador.toLowerCase().trim() && j.offline);
       if (jogadorDesconectado) {
         jogadorDesconectado.id = socket.id;
@@ -997,8 +1500,9 @@ io.on('connection', (socket) => {
           jogadorDesconectado.uid = socket.uid;
           jogadorDesconectado.nivel = socket.userProfile?.nivel || jogadorDesconectado.nivel;
           jogadorDesconectado.patente = socket.userProfile?.patente || jogadorDesconectado.patente;
+          jogadorDesconectado.elo = socket.userProfile?.elo ?? jogadorDesconectado.elo;
         }
-        socket.join(codigoSala); 
+        socket.join(codigoSala);
         socket.emit('entrou_na_sala', codigoSala);
         emitirConfigSala(sala);
         if (sala.status === 'jogando' || sala.status === 'sorteando') {
@@ -1008,7 +1512,7 @@ io.on('connection', (socket) => {
         io.to(codigoSala).emit('erro', `${nomeJogador} reconectou-se à partida!`);
         return;
       }
-      if (sala.status === 'jogando' || sala.status === 'sorteando') return socket.emit('erro', 'A partida já começou!');
+      if (sala.status === 'jogando' || sala.status === 'sorteando' || sala.status === 'encontrada' || sala.status === 'em_partida_ranqueada') return socket.emit('erro', 'A partida já começou!');
       if (sala.ligaFinalizada) return socket.emit('erro', 'Este torneio já foi encerrado!');
       if (sala.jogadores.length >= 6) return socket.emit('erro', 'A sala está cheia.');
       if (socket.uid && sala.jogadores.some(j => j.uid === socket.uid)) {
@@ -1020,6 +1524,7 @@ io.on('connection', (socket) => {
         ip: obterIpSocket(socket),
         nivel: socket.userProfile?.nivel || null,
         patente: socket.userProfile?.patente || null,
+        elo: socket.userProfile?.elo || 0,
         nome: nomeJogador,
         avatar,
         isBot: false,
@@ -1027,11 +1532,13 @@ io.on('connection', (socket) => {
         pontos: 0,
         posicaoPodio: null,
         offline: false,
+        abandonou: false,
         corEquipe: null,
-        isBoss: false
+        isBoss: false,
+        pronto: false
       });
-      socket.join(codigoSala); 
-      io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala)); 
+      socket.join(codigoSala);
+      io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
       socket.emit('entrou_na_sala', codigoSala);
       emitirConfigSala(sala);
     } else { socket.emit('erro', 'Código da sala não encontrado!'); }
@@ -1039,7 +1546,7 @@ io.on('connection', (socket) => {
 
   socket.on('alterar_config_sala', ({ codigoSala, regras, formato, totalPartidas }) => {
     const sala = salas[codigoSala];
-    if (sala && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores[0]?.id === socket.id) {
+    if (sala && !sala.modoRanqueada && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores[0]?.id === socket.id) {
       const ligaBloqueada = sala.modoLiga && (sala.partidaAtual > 1 || sala.emDesempate || sala.ligaFinalizada);
       if (ligaBloqueada) {
         return socket.emit('erro', 'As configurações ficam bloqueadas durante e após a Liga!');
@@ -1053,18 +1560,19 @@ io.on('connection', (socket) => {
 
   socket.on('adicionar_bot', ({ codigoSala, nomeBot }) => {
     const sala = salas[codigoSala];
-    if (sala && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores.length < 6 && sala.jogadores[0].id === socket.id) {
+    if (sala && !sala.modoRanqueada && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores.length < 6 && sala.jogadores[0].id === socket.id) {
       if (sala.ligaFinalizada) return socket.emit('erro', 'Este torneio já foi encerrado!');
       const avatarBot = AVATARES_BOTS[nomeBot] || nomeBot.toLowerCase().replace(/[^a-z]/g, '');
-      sala.jogadores.push({ 
-        id: `bot_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`, 
+      sala.jogadores.push({
+        id: `bot_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
         uid: null,
         ip: null,
         nivel: null,
         patente: null,
-        nome: nomeBot, 
-        avatar: avatarBot, 
-        isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, corEquipe: null, isBoss: false 
+        elo: 0,
+        nome: nomeBot,
+        avatar: avatarBot,
+        isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, abandonou: false, corEquipe: null, isBoss: false, pronto: false
       });
       io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
     }
@@ -1072,18 +1580,25 @@ io.on('connection', (socket) => {
 
   socket.on('remover_jogador', ({ codigoSala, alvoId }) => {
     const sala = salas[codigoSala];
-    if (sala && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores[0].id === socket.id) {
+    if (sala && (sala.status === 'esperando' || sala.status === 'finalizado' || sala.status === 'pre_lobby_ranqueada') && sala.jogadores[0].id === socket.id) {
       const ligaBloqueada = sala.modoLiga && (sala.partidaAtual > 1 || sala.emDesempate || sala.ligaFinalizada);
       if (ligaBloqueada) return socket.emit('erro', 'Não é possível expulsar jogadores na Liga!');
+      if (sala.modoRanqueada && sala.emFila) sairDaFilaRanqueada(sala);
 
       const index = sala.jogadores.findIndex(j => j.id === alvoId);
-      if (index > 0) { const j = sala.jogadores[index]; sala.jogadores.splice(index, 1); io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala)); if (!j.isBot) io.to(alvoId).emit('voce_foi_removido'); }
+      if (index > 0) {
+        const j = sala.jogadores[index];
+        sala.jogadores.splice(index, 1);
+        if (sala.modoRanqueada) sala.jogadores.forEach(p => { p.pronto = false; });
+        io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
+        if (!j.isBot) io.to(alvoId).emit('voce_foi_removido');
+      }
     }
   });
 
   socket.on('reordenar_jogadores', ({ codigoSala, novaOrdem }) => {
     const sala = salas[codigoSala];
-    if (sala && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores[0].id === socket.id) {
+    if (sala && !sala.modoRanqueada && (sala.status === 'esperando' || sala.status === 'finalizado') && sala.jogadores[0].id === socket.id) {
       const ligaBloqueada = sala.modoLiga && (sala.partidaAtual > 1 || sala.emDesempate || sala.ligaFinalizada);
       if (ligaBloqueada) return socket.emit('erro', 'Não é possível trocar a ordem das duplas na Liga!');
 
@@ -1094,7 +1609,7 @@ io.on('connection', (socket) => {
 
   socket.on('iniciar_partida', (dados) => {
     const sala = salas[dados.codigoSala];
-    if (sala && sala.jogadores[0].id === socket.id && sala.status !== 'sorteando' && sala.status !== 'jogando') {
+    if (sala && !sala.modoRanqueada && sala.jogadores[0].id === socket.id && sala.status !== 'sorteando' && sala.status !== 'jogando') {
       if (sala.modoLiga) {
         if (sala.ligaFinalizada) {
           return socket.emit('erro', 'Este torneio já foi encerrado! Saia da sala para criar outro.');
@@ -1109,28 +1624,24 @@ io.on('connection', (socket) => {
 
       const ligaEmAndamento = sala.modoLiga && (sala.partidaAtual > 1 || sala.emDesempate);
       if (!ligaEmAndamento) {
-        sala.regras = dados.regras || 'kaos'; 
+        sala.regras = dados.regras || 'kaos';
         sala.formato = sala.regras === 'boss' ? 'pvp' : (dados.formato || 'pvp');
       }
 
-      sala.podioAtual = [];
-      sala.resolvendoEfeitoCarta = null;
-      sala.eventoAleatorioEmCurso = false;
-      sala.jogadores.forEach(j => { j.posicaoPodio = null; });
-      
       if (!sala.modoLiga && sala.jogadores.length === 1) {
-        ['[BOT] ALGA', '[BOT] BOTAS', '[BOT] LUNA'].forEach((nome, i) => { 
+        ['[BOT] ALGA', '[BOT] BOTAS', '[BOT] LUNA'].forEach((nome, i) => {
           const avatarBot = AVATARES_BOTS[nome] || nome.toLowerCase().replace(/[^a-z]/g, '');
-          sala.jogadores.push({ 
-            id: `bot_${i}`, 
+          sala.jogadores.push({
+            id: `bot_${i}`,
             uid: null,
             ip: null,
             nivel: null,
             patente: null,
-            nome, 
-            avatar: avatarBot, 
-            isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, corEquipe: null, isBoss: false 
-          }); 
+            elo: 0,
+            nome,
+            avatar: avatarBot,
+            isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, abandonou: false, corEquipe: null, isBoss: false, pronto: false
+          });
         });
         io.to(dados.codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
       }
@@ -1141,55 +1652,7 @@ io.on('connection', (socket) => {
         sala.jogadores.forEach(j => j.corEquipe = null);
       }
 
-      if (sala.regras === 'boss') {
-        const sorteadoIndex = Math.floor(Math.random() * sala.jogadores.length);
-        sala.jogadores.forEach((j, i) => j.isBoss = (i === sorteadoIndex));
-        sala.jogadaBossAtiva = 1;
-        sala.pulosAcumulados = 0;
-        sala.turnoIndex = sorteadoIndex;
-      } else {
-        sala.turnoIndex = Math.floor(Math.random() * sala.jogadores.length); 
-        sala.jogadores.forEach(j => j.isBoss = false);
-      }
-
-      sala.status = 'sorteando';
-      io.to(dados.codigoSala).emit('sorteando_primeiro_jogador', sala.jogadores[sala.turnoIndex].id);
-
-      setTimeout(() => {
-        if (!salas[dados.codigoSala]) return;
-        sala.status = 'jogando';
-        if (!sala.modoLiga || sala.partidaAtual === 1) {
-          sala.iniciadaEm = Date.now();
-          sala.totalJogadas = 0;
-        }
-        sala.baralho = criarBaralho(sala.regras); 
-        sala.mesa = [];
-
-        sala.jogadores.forEach(jogador => { 
-          const qtd = (sala.regras === 'boss' && jogador.isBoss) ? 20 : 7;
-          garantirBaralho(sala, qtd);
-          jogador.mao = sala.baralho.splice(0, qtd); 
-          jogador.disseUno = false; 
-        });
-        
-        const indexCartaValida = sala.baralho.findIndex(c => !isNaN(c.valor) && c.cor !== 'preto');
-        let cartaTopo = sala.baralho.splice(indexCartaValida, 1)[0];
-        sala.mesa.push(cartaTopo); sala.sentido = 1; sala.comprouNestaRodada = false; sala.comprasAcumuladas = 0;
-        sala.eventoBateMesa = { ativo: false, jogadoresQueBateram: [], punicao: 0 };
-
-        sala.jogadores.forEach(jogador => {
-          if (!jogador.isBot && !jogador.offline) {
-            io.to(jogador.id).emit('partida_iniciada', { minhaMao: jogador.mao, cartaMesa: cartaTopo, turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido, comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas, infoJogadores: obterInfoJogadores(sala), resetarTempo: true, jogadaBossAtiva: sala.jogadaBossAtiva || 1 });
-          }
-        });
-        
-        agendarTurnoBot(sala); 
-        agendarTurnoSeguranca(sala);
-        
-        if (sala.regras === 'kaos_aleatorio') {
-          agendarEventoAleatorio(sala);
-        }
-      }, 3500); 
+      iniciarFluxoPartida(sala);
     }
   });
 
