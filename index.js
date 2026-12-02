@@ -923,6 +923,16 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
 
   sala.totalJogadas = (sala.totalJogadas || 0) + 1;
 
+  // Easter egg 67: se jogar exatamente um 6 e um 7 juntos, balança a mesa de todos
+  if (cartas.length === 2) {
+    const valoresJogados = cartas.map(c => c.originalValor?.toString()).sort();
+    if (valoresJogados[0] === '6' && valoresJogados[1] === '7') {
+      io.to(sala.id).emit('efeito_67', { jogador: jogador.nome });
+    }
+  }
+
+
+
   cartas.forEach(cartaJogada => {
     const index = jogador.mao.findIndex(c => c.id === cartaJogada.id);
     if (index !== -1) jogador.mao.splice(index, 1);
