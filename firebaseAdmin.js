@@ -38,8 +38,10 @@ function inicializarFirebase() {
 inicializarFirebase();
 
 // ==========================================
-// FÓRMULAS DE NÍVEL E PATENTE (RANQUEADAS)
+// FÓRMULAS DE NÍVEL E PATENTE (RANKAOS)
 // ==========================================
+
+const ORDEM_PATENTES = ['Bronze', 'Prata', 'Ouro', 'Platina', 'Diamante', 'Mestre', 'Kaotico'];
 
 function xpParaProximoNivel(nivel) {
   return 100 + (nivel - 1) * 50;
@@ -99,6 +101,7 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         elo: 0,
         patente: 'Bronze',
         partidasRanqueadas: 0,
+        vitoriasRanqueadas: 0,
         criadoEm: FieldValue.serverTimestamp()
       };
       await userRef.set(novoPerfil);
@@ -106,7 +109,13 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
     }
 
     const dados = doc.data();
-    return { ...dados, ...calcularNivelPorXp(dados.xp || 0) };
+    const eloAtual = dados.elo || 0;
+    return {
+      ...dados,
+      elo: eloAtual,
+      patente: calcularPatente(eloAtual),
+      ...calcularNivelPorXp(dados.xp || 0)
+    };
   } catch (err) {
     console.error('❌ Token inválido:', err.message);
     return null;
@@ -143,6 +152,19 @@ function registrarECalcularMultiplicadorConfronto(uid, oponentesUids) {
   return 0.0;
 }
 
+function detectarAdversariosMesmoIp(sala, humanosLogados) {
+  for (let i = 0; i < humanosLogados.length; i++) {
+    for (let j = i + 1; j < humanosLogados.length; j++) {
+      const a = humanosLogados[i];
+      const b = humanosLogados[j];
+      if (!a.ip || !b.ip || a.ip !== b.ip) continue;
+      const saoParceiros = sala.formato === 'duplas' && a.corEquipe && a.corEquipe === b.corEquipe;
+      if (!saoParceiros) return true;
+    }
+  }
+  return false;
+}
+
 // ==========================================
 // DISTRIBUIÇÃO DE XP COM TRAVAS ANTI-CHEAT
 // ==========================================
@@ -170,8 +192,8 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
   const resultadosXp = {};
 
   for (const jogador of humanosLogados) {
-    if (jogador.offline) continue;
-    
+    if (jogador.offline || jogador.abandonou) continue;
+
     const venceu = vencedoresIds.includes(jogador.id);
     const outrosLogados = humanosLogados.filter(j => j.uid !== jogador.uid);
     const soloContraBots = outrosLogados.length === 0;
@@ -199,8 +221,13 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
       multiplicador *= 0.10;
       aviso = 'XP reduzido (partida sem outros jogadores logados)';
     }
-    // Trava 4: Mesmo IP detectado na sala
-    if (jogador.ip && contagemIps[jogador.ip] > 1) {
+
+    // Trava 4: Mesmo IP detectado na sala (em duplas RanKaos, permite parceiro na mesma rede)
+    const mesmoIpBloqueado = sala.modoRanqueada
+      ? detectarAdversariosMesmoIp(sala, humanosLogados)
+      : (jogador.ip && contagemIps[jogador.ip] > 1);
+
+    if (mesmoIpBloqueado) {
       multiplicador *= 0.05;
       aviso = 'XP reduzido (múltiplas contas na mesma rede)';
     }
@@ -257,9 +284,98 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
   return resultadosXp;
 }
 
+// ==========================================
+// DISTRIBUIÇÃO DE PONTOS (ELO) DO RANKAOS
+// ==========================================
+
+async function processarEloRanqueada(sala, { vencedoresIds = [] }) {
+  if (!db || !sala.modoRanqueada) return {};
+
+  const humanosLogados = sala.jogadores.filter(j => !j.isBot && j.uid);
+  if (humanosLogados.length < 2) return {};
+
+  // Trava anti-farm: adversários na mesma rede não alteram Elo
+  if (detectarAdversariosMesmoIp(sala, humanosLogados)) {
+    return { motivoBloqueio: 'Pontos do RanKaos bloqueados (adversários na mesma rede).' };
+  }
+
+  const duracaoSegundos = sala.iniciadaEm ? Math.floor((Date.now() - sala.iniciadaEm) / 1000) : 0;
+  const totalJogadas = sala.totalJogadas || 0;
+  const partidaCurta = duracaoSegundos < 60 || totalJogadas < 15;
+
+  const resultadosElo = {};
+
+  for (const jogador of humanosLogados) {
+    try {
+      const userRef = db.collection('users').doc(jogador.uid);
+      const doc = await userRef.get();
+      if (!doc.exists) continue;
+
+      const dadosAtuais = doc.data();
+      const eloAnterior = dadosAtuais.elo || 0;
+      const patenteAnterior = calcularPatente(eloAnterior);
+
+      const abandonou = Boolean(jogador.offline || jogador.abandonou);
+      const venceu = !abandonou && vencedoresIds.includes(jogador.id);
+
+      let variacao = 0;
+      let aviso = '';
+
+      if (abandonou) {
+        variacao = -80;
+        aviso = 'Penalidade por abandonar a partida RanKaos (-80 pts).';
+      } else if (partidaCurta) {
+        variacao = 0;
+        aviso = 'Partida muito curta para alterar pontos do RanKaos (mín. 60s e 15 jogadas).';
+      } else if (venceu) {
+        variacao = 100;
+      } else {
+        variacao = patenteAnterior === 'Bronze' ? -20 : -30;
+      }
+
+      const novoElo = Math.max(0, eloAnterior + variacao);
+      const novaPatente = calcularPatente(novoElo);
+
+      const idxAnterior = ORDEM_PATENTES.indexOf(patenteAnterior);
+      const idxNovo = ORDEM_PATENTES.indexOf(novaPatente);
+
+      const atualizacao = {
+        elo: novoElo,
+        patente: novaPatente,
+        partidasRanqueadas: FieldValue.increment(1)
+      };
+
+      if (venceu) {
+        atualizacao.vitoriasRanqueadas = FieldValue.increment(1);
+      }
+
+      if (variacao !== 0 || !partidaCurta) {
+        await userRef.update(atualizacao);
+      }
+
+      resultadosElo[jogador.id] = {
+        variacao,
+        eloAnterior,
+        novoElo,
+        patenteAnterior,
+        novaPatente,
+        subiuPatente: idxNovo > idxAnterior,
+        caiuPatente: idxNovo < idxAnterior,
+        abandonou,
+        aviso
+      };
+    } catch (err) {
+      console.error(`Erro ao salvar Elo de ${jogador.uid}:`, err.message);
+    }
+  }
+
+  return resultadosElo;
+}
+
 module.exports = {
   verificarTokenEBuscarPerfil,
   processarXpPartida,
+  processarEloRanqueada,
   calcularNivelPorXp,
   calcularPatente
 };
