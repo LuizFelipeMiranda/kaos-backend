@@ -1714,7 +1714,14 @@ io.on('connection', (socket) => {
 
   socket.on('espiar_cartas_alvo', ({ codigoSala, alvoId }) => { const sala = salas[codigoSala]; if (sala && sala.status === 'jogando') { const alvo = sala.jogadores.find(j => j.id === alvoId); if (alvo) socket.emit('mao_espiao_previa', { nome: alvo.nome, cartas: alvo.mao }); } });
   socket.on('jogar_cartas', (d) => { const s = salas[d.codigoSala]; efetuarJogada(s, s?.jogadores.find(j => j.id === socket.id), d.cartas, d.novaCor, d.alvoTroca, d.alvoOpcao, d.alvoNumero); });
-  socket.on('apertar_uno', (c) => { const s = salas[c]; efetuarKaos(s, s?.jogadores.find(j => j.id === socket.id)); });
+  socket.on('apertar_uno', (c) => {
+    const s = salas[c];
+    const j = s?.jogadores.find(jog => jog.id === socket.id);
+    if (!s || !j) return;
+    // Se houver um evento aleatório pausando a mesa, só permite o próprio jogador se proteger (bloqueia denúncias)
+    if (s.eventoAleatorioEmCurso && j.mao.length > 2) return;
+    efetuarKaos(s, j);
+  });
   socket.on('comprar_carta', (c) => { const s = salas[c]; efetuarCompra(s, s?.jogadores.find(j => j.id === socket.id)); });
   socket.on('passar_vez', (c) => { const s = salas[c]; efetuarPassagem(s, s?.jogadores.find(j => j.id === socket.id)); });
   socket.on('bater_mesa', (c) => { const s = salas[c]; const j = s?.jogadores.find(j => j.id === socket.id); if (j) efetuarBaterMesa(s, j); });
