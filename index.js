@@ -1133,7 +1133,7 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
     io.to(sala.id).emit('erro', `JOGO REINICIADO! Todos receberam 7 novas cartas!`);
   }
 
-  const temZero = cartas.some(c => c.originalValor === '0');
+  const temZero = ultima.originalValor === '0';
   if (temZero && !zerouMao && sala.regras !== 'boss' && alvoTroca) {
     if (alvoTroca === 'ninguem') io.to(sala.id).emit('erro', `O jogador ${jogador.nome} manteve as cartas.`);
     else if (alvoTroca === 'todos' && ativos.length > 1) {
