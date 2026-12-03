@@ -835,18 +835,48 @@ function finalizarPartidaLiga(sala, venceuDesempate = false) {
 }
 
 function estourarTempo(sala, jogador) {
-  if (sala.status !== 'jogando' || sala.jogadores[sala.turnoIndex].id !== jogador.id || jogador.posicaoPodio) return;
+  if (!sala || sala.status !== 'jogando') return;
+  const jogadorDaVez = sala.jogadores[sala.turnoIndex];
+  if (!jogadorDaVez || jogadorDaVez.id !== jogador.id) return;
+
+  // Se algum evento estiver pausando a mesa, reagenda a checagem para não travar
+  if ((sala.eventoBateMesa && sala.eventoBateMesa.ativo) || sala.eventoAleatorioEmCurso) {
+    agendarTurnoSeguranca(sala, 2000);
+    return;
+  }
+
   sala.resolvendoEfeitoCarta = null;
-  if (sala.comprasAcumuladas > 0) efetuarCompra(sala, jogador);
-  else { if (!sala.comprouNestaRodada) efetuarCompra(sala, jogador); efetuarPassagem(sala, jogador); }
+  io.to(jogador.id).emit('cancelar_modal_efeito');
+
+  if (jogador.posicaoPodio) {
+    avancarTurno(sala, 0);
+    return;
+  }
+
+  if (sala.comprasAcumuladas > 0) {
+    const qtd = sala.comprasAcumuladas;
+    garantirBaralho(sala, qtd);
+    for (let i = 0; i < qtd; i++) {
+      if (sala.baralho.length > 0) jogador.mao.push(sala.baralho.pop());
+    }
+    jogador.disseUno = false;
+    sala.comprasAcumuladas = 0;
+  } else if (!sala.comprouNestaRodada) {
+    garantirBaralho(sala, 1);
+    if (sala.baralho.length > 0) jogador.mao.push(sala.baralho.pop());
+    jogador.disseUno = false;
+  }
+
   io.to(sala.id).emit('erro', `O tempo de ${jogador.nome} esgotou-se!`);
+  avancarTurno(sala, 0);
 }
 
-function agendarTurnoSeguranca(sala) {
+function agendarTurnoSeguranca(sala, tempoMs = 25000) {
+  if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
   if (sala.status !== 'jogando') return;
   const jogadorAtual = sala.jogadores[sala.turnoIndex];
   if (!jogadorAtual) return;
-  sala.turnoTimer = setTimeout(() => estourarTempo(sala, jogadorAtual), 25000);
+  sala.turnoTimer = setTimeout(() => estourarTempo(sala, jogadorAtual), tempoMs);
 }
 
 function agendarTurnoBot(sala) {

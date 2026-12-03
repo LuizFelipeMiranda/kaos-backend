@@ -175,9 +175,9 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
   const duracaoSegundos = sala.iniciadaEm ? Math.floor((Date.now() - sala.iniciadaEm) / 1000) : 0;
   const totalJogadas = sala.totalJogadas || 0;
 
-  // Trava 1: Tempo mínimo (60s) e jogadas mínimas (15)
-  if (duracaoSegundos < 60 || totalJogadas < 15) {
-    return { motivoBloqueio: 'Partida muito curta para gerar XP (mín. 60s e 15 jogadas).' };
+  // Trava 1: Tempo mínimo (15s) e jogadas mínimas (4)
+  if (duracaoSegundos < 15 || totalJogadas < 4) {
+    return { motivoBloqueio: 'Partida muito curta para gerar XP (mín. 15s e 4 jogadas).' };
   }
 
   const humanosLogados = sala.jogadores.filter(j => !j.isBot && j.uid);
@@ -301,7 +301,7 @@ async function processarEloRanqueada(sala, { vencedoresIds = [] }) {
 
   const duracaoSegundos = sala.iniciadaEm ? Math.floor((Date.now() - sala.iniciadaEm) / 1000) : 0;
   const totalJogadas = sala.totalJogadas || 0;
-  const partidaCurta = duracaoSegundos < 60 || totalJogadas < 15;
+  const partidaCurta = duracaoSegundos < 15 || totalJogadas < 4;
 
   const resultadosElo = {};
 
@@ -326,7 +326,7 @@ async function processarEloRanqueada(sala, { vencedoresIds = [] }) {
         aviso = 'Penalidade por abandonar a partida RanKaos (-80 pts).';
       } else if (partidaCurta) {
         variacao = 0;
-        aviso = 'Partida muito curta para alterar pontos do RanKaos (mín. 60s e 15 jogadas).';
+        aviso = 'Partida muito curta para alterar pontos do RanKaos (mín. 15s e 4 jogadas).';
       } else if (venceu) {
         variacao = 100;
       } else {
