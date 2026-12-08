@@ -64,13 +64,69 @@ function calcularNivelPorXp(xpTotal) {
 }
 
 function calcularPatente(elo) {
-  if (elo >= 8000) return 'Kaotico';
-  if (elo >= 5800) return 'Mestre';
+  if (elo >= 6000) return 'Kaotico';
+  if (elo >= 5200) return 'Mestre';
   if (elo >= 4700) return 'Diamante';
   if (elo >= 3500) return 'Platina';
   if (elo >= 2200) return 'Ouro';
   if (elo >= 1000) return 'Prata';
   return 'Bronze';
+}
+
+// Retorna a temporada atual no formato "2026-T4" (horário de Brasília)
+function obterTemporadaAtual() {
+  const agora = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  const ano = agora.getUTCFullYear();
+  const trimestre = Math.floor(agora.getUTCMonth() / 3) + 1;
+  return `${ano}-T${trimestre}`;
+}
+
+// Soft Reset: mantém 40% do Elo (arredondado em múltiplos de 10), com teto de 1000 pts
+function calcularSoftReset(eloAnterior = 0) {
+  const reduzido = Math.floor((eloAnterior * 0.4) / 10) * 10;
+  return Math.min(Math.max(reduzido, 0), 1000);
+}
+
+// Verifica se virou o trimestre e aplica o Soft Reset preservando XP, Nível e histórico
+async function verificarEAplicarSoftReset(userRef, dados) {
+  const temporadaAtual = obterTemporadaAtual();
+
+  // Conta antiga sem o campo: apenas registra a temporada atual sem resetar agora
+  if (!dados.temporadaAtual) {
+    await userRef.update({ temporadaAtual });
+    return { ...dados, temporadaAtual };
+  }
+
+  if (dados.temporadaAtual === temporadaAtual) {
+    return dados;
+  }
+
+  const eloAnterior = dados.elo || 0;
+  const patenteAnterior = dados.patente || calcularPatente(eloAnterior);
+  const novoElo = calcularSoftReset(eloAnterior);
+  const novaPatente = calcularPatente(novoElo);
+
+  const historico = Array.isArray(dados.historicoTemporadas) ? [...dados.historicoTemporadas] : [];
+  historico.push({
+    temporada: dados.temporadaAtual,
+    eloFinal: eloAnterior,
+    patenteFinal: patenteAnterior
+  });
+
+  await userRef.update({
+    elo: novoElo,
+    patente: novaPatente,
+    temporadaAtual,
+    historicoTemporadas: historico
+  });
+
+  return {
+    ...dados,
+    elo: novoElo,
+    patente: novaPatente,
+    temporadaAtual,
+    historicoTemporadas: historico
+  };
 }
 
 // ==========================================
@@ -102,13 +158,16 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         patente: 'Bronze',
         partidasRanqueadas: 0,
         vitoriasRanqueadas: 0,
+        temporadaAtual: obterTemporadaAtual(),
+        historicoTemporadas: [],
         criadoEm: FieldValue.serverTimestamp()
       };
       await userRef.set(novoPerfil);
       return { ...novoPerfil, ...calcularNivelPorXp(0) };
     }
 
-    const dados = doc.data();
+    let dados = doc.data();
+    dados = await verificarEAplicarSoftReset(userRef, dados);
     const eloAtual = dados.elo || 0;
     return {
       ...dados,
@@ -311,7 +370,9 @@ async function processarEloRanqueada(sala, { vencedoresIds = [] }) {
       const doc = await userRef.get();
       if (!doc.exists) continue;
 
-      const dadosAtuais = doc.data();
+      let dadosAtuais = doc.data();
+      dadosAtuais = await verificarEAplicarSoftReset(userRef, dadosAtuais);
+
       const eloAnterior = dadosAtuais.elo || 0;
       const patenteAnterior = calcularPatente(eloAnterior);
 
