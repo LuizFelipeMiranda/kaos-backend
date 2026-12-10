@@ -433,10 +433,86 @@ async function processarEloRanqueada(sala, { vencedoresIds = [] }) {
   return resultadosElo;
 }
 
+// ==========================================
+// RANKING GERAL DA TEMPORADA (COM CACHE)
+// ==========================================
+
+let cacheRanking = {
+  temporada: null,
+  jogadores: [],
+  atualizadoEm: 0
+};
+const CACHE_RANKING_TTL_MS = 60 * 1000; // 1 minuto
+
+function invalidarCacheRanking() {
+  cacheRanking.atualizadoEm = 0;
+}
+
+async function obterRankingTemporada(forcarAtualizacao = false) {
+  const temporadaAtual = obterTemporadaAtual();
+
+  if (
+    !forcarAtualizacao &&
+    cacheRanking.temporada === temporadaAtual &&
+    Date.now() - cacheRanking.atualizadoEm < CACHE_RANKING_TTL_MS
+  ) {
+    return { temporada: cacheRanking.temporada, jogadores: cacheRanking.jogadores };
+  }
+
+  if (!db) {
+    return { temporada: temporadaAtual, jogadores: [] };
+  }
+
+  try {
+    // Busca os 30 maiores Elos (usa índice simples automático do Firestore)
+    const snapshot = await db
+      .collection('users')
+      .orderBy('elo', 'desc')
+      .limit(30)
+      .get();
+
+    const lista = [];
+    snapshot.forEach((doc) => {
+      const dados = doc.data();
+      const mesmaTemporada = !dados.temporadaAtual || dados.temporadaAtual === temporadaAtual;
+      const eloEfetivo = mesmaTemporada
+        ? (dados.elo || 0)
+        : calcularSoftReset(dados.elo || 0);
+
+      if (eloEfetivo > 0) {
+        lista.push({
+          uid: doc.id,
+          nome: dados.nome || 'Jogador',
+          elo: eloEfetivo,
+          patente: calcularPatente(eloEfetivo),
+          nivel: dados.nivel || 1,
+          vitoriasRanqueadas: dados.vitoriasRanqueadas || 0
+        });
+      }
+    });
+
+    lista.sort((a, b) => b.elo - a.elo || b.vitoriasRanqueadas - a.vitoriasRanqueadas);
+    const top5 = lista.slice(0, 5);
+
+    cacheRanking = {
+      temporada: temporadaAtual,
+      jogadores: top5,
+      atualizadoEm: Date.now()
+    };
+
+    return { temporada: temporadaAtual, jogadores: top5 };
+  } catch (err) {
+    console.error('❌ Erro ao buscar ranking da temporada:', err.message);
+    return { temporada: temporadaAtual, jogadores: cacheRanking.jogadores || [] };
+  }
+}
+
 module.exports = {
   verificarTokenEBuscarPerfil,
   processarXpPartida,
   processarEloRanqueada,
   calcularNivelPorXp,
-  calcularPatente
+  calcularPatente,
+  obterRankingTemporada,
+  invalidarCacheRanking
 };

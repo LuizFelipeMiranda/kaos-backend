@@ -5,7 +5,9 @@ const cors = require('cors');
 const {
   verificarTokenEBuscarPerfil,
   processarXpPartida,
-  processarEloRanqueada
+  processarEloRanqueada,
+  obterRankingTemporada,
+  invalidarCacheRanking
 } = require('./firebaseAdmin');
 
 const app = express();
@@ -494,6 +496,11 @@ async function distribuirEloRanqueada(sala, opcoes) {
       }
       io.to(socketId).emit('elo_atualizado', res);
     });
+
+    invalidarCacheRanking();
+    const rankingAtualizado = await obterRankingTemporada(true);
+    io.emit('ranking_temporada_atualizado', rankingAtualizado);
+
   } catch (err) {
     console.error('Erro ao distribuir Elo:', err.message);
   }
@@ -1259,6 +1266,11 @@ io.on('connection', (socket) => {
     usuariosOnline.set(perfil.uid, socket.id);
 
     socket.emit('perfil_atualizado', perfil);
+  });
+
+  socket.on('obter_ranking_temporada', async () => {
+    const ranking = await obterRankingTemporada();
+    socket.emit('ranking_temporada_atualizado', ranking);
   });
 
   socket.on('deslogar_usuario', () => {
