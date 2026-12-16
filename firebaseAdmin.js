@@ -130,6 +130,156 @@ async function verificarEAplicarSoftReset(userRef, dados) {
 }
 
 // ==========================================
+// SISTEMA DE FICHAS E MISSÕES DIÁRIAS/SEMANAIS
+// ==========================================
+
+const MISSOES_CONFIG = {
+  d1: { tipo: 'diaria', meta: 2, fichas: 50, xp: 30, titulo: 'Aquecimento', desc: 'Vença 2 partidas Casuais ou de Torneio' },
+  d2: { tipo: 'diaria', meta: 5, fichas: 50, xp: 40, titulo: 'Embalado', desc: 'Vença 5 partidas Casuais ou de Torneio' },
+  d3: { tipo: 'diaria', meta: 7, fichas: 50, xp: 50, titulo: 'Imparável', desc: 'Vença 7 partidas Casuais ou de Torneio' },
+  s1: { tipo: 'semanal', metaKaos: 15, metaTorneios: 3, fichas: 500, xp: 150, titulo: 'Mestre do Kaos', desc: 'Vença 15 partidas (Kaos / Kaos Aleatório) ou 3 Torneios' }
+};
+
+function getDataBrasilia() {
+  const agora = new Date();
+  const str = agora.toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' });
+  return new Date(str);
+}
+
+function getDiaAtualId() {
+  const d = getDataBrasilia();
+  const ano = d.getFullYear();
+  const mes = String(d.getMonth() + 1).padStart(2, '0');
+  const dia = String(d.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
+}
+
+function getSemanaAtualId() {
+  const d = getDataBrasilia();
+  const temp = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const diaSemana = temp.getUTCDay() || 7;
+  temp.setUTCDate(temp.getUTCDate() + 4 - diaSemana);
+  const inicioAno = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
+  const numSemana = Math.ceil((((temp - inicioAno) / 86400000) + 1) / 7);
+  return `${temp.getUTCFullYear()}-W${String(numSemana).padStart(2, '0')}`;
+}
+
+function normalizarMissoes(missoesSalvas = {}) {
+  const diaAtual = getDiaAtualId();
+  const semanaAtual = getSemanaAtualId();
+
+  const mesmoDia = missoesSalvas.diaId === diaAtual;
+  const mesmaSemana = missoesSalvas.semanaId === semanaAtual;
+
+  return {
+    diaId: diaAtual,
+    semanaId: semanaAtual,
+    vitoriasDiarias: mesmoDia ? (missoesSalvas.vitoriasDiarias || 0) : 0,
+    diariasResgatadas: mesmoDia ? (missoesSalvas.diariasResgatadas || []) : [],
+    vitoriasKaosSemanal: mesmaSemana ? (missoesSalvas.vitoriasKaosSemanal || 0) : 0,
+    torneiosVencidosSemanal: mesmaSemana ? (missoesSalvas.torneiosVencidosSemanal || 0) : 0,
+    semanalResgatada: mesmaSemana ? Boolean(missoesSalvas.semanalResgatada) : false
+  };
+}
+
+async function registrarProgressoMissoes(uid, { regras, modoLiga = false, venceuPartida = false, venceuTorneio = false }) {
+  if (!db || !uid) return null;
+  const userRef = db.collection('users').doc(uid);
+
+  return db.runTransaction(async (t) => {
+    const doc = await t.get(userRef);
+    if (!doc.exists) return null;
+
+    const dados = doc.data();
+    const missoes = normalizarMissoes(dados.missoes);
+
+    // Diárias: vencer partidas casuais ou de torneio (Liga)
+    if (venceuPartida && (regras === 'casual' || modoLiga)) {
+      missoes.vitoriasDiarias += 1;
+    }
+
+    // Semanal: vencer 15 partidas no modo Kaos ou Kaos Aleatório
+    if (venceuPartida && (regras === 'kaos' || regras === 'kaos_aleatorio')) {
+      missoes.vitoriasKaosSemanal += 1;
+    }
+
+    // Semanal (alternativa): vencer 3 torneios (Liga do Kaos)
+    if (venceuTorneio) {
+      missoes.torneiosVencidosSemanal += 1;
+    }
+
+    t.set(userRef, { missoes }, { merge: true });
+    return missoes;
+  });
+}
+
+async function resgatarMissao(uid, missaoId) {
+  const cfg = MISSOES_CONFIG[missaoId];
+  if (!db || !uid || !cfg) return { erro: 'Missão inválida.' };
+
+  const userRef = db.collection('users').doc(uid);
+
+  return db.runTransaction(async (t) => {
+    const doc = await t.get(userRef);
+    if (!doc.exists) return { erro: 'Usuário não encontrado.' };
+
+    const dados = doc.data();
+    const missoes = normalizarMissoes(dados.missoes);
+
+    if (cfg.tipo === 'diaria') {
+      if (missoes.diariasResgatadas.includes(missaoId)) {
+        return { erro: 'Missão já resgatada hoje.' };
+      }
+      if (missoes.vitoriasDiarias < cfg.meta) {
+        return { erro: 'Você ainda não completou esta missão.' };
+      }
+      missoes.diariasResgatadas.push(missaoId);
+    } else {
+      if (missoes.semanalResgatada) {
+        return { erro: 'Missão semanal já resgatada nesta semana.' };
+      }
+      const completou =
+        missoes.vitoriasKaosSemanal >= cfg.metaKaos ||
+        missoes.torneiosVencidosSemanal >= cfg.metaTorneios;
+      if (!completou) {
+        return { erro: 'Você ainda não completou a missão semanal.' };
+      }
+      missoes.semanalResgatada = true;
+    }
+
+    const novasFichas = (dados.fichas || 0) + cfg.fichas;
+    const novoXpTotal = (dados.xp || 0) + cfg.xp;
+    const infoNivel = calcularNivelPorXp(novoXpTotal);
+
+    t.set(
+      userRef,
+      {
+        fichas: novasFichas,
+        xp: novoXpTotal,
+        nivel: infoNivel.nivel,
+        missoes
+      },
+      { merge: true }
+    );
+
+    return {
+      sucesso: true,
+      fichasGanhas: cfg.fichas,
+      xpGanho: cfg.xp,
+      perfilAtualizado: {
+        ...dados,
+        fichas: novasFichas,
+        xp: novoXpTotal,
+        nivel: infoNivel.nivel,
+        xpAtualNoNivel: infoNivel.xpAtualNoNivel,
+        xpNecessario: infoNivel.xpNecessario,
+        missoes
+      }
+    };
+  });
+}
+
+// ==========================================
 // AUTENTICAÇÃO E PERFIL NO FIRESTORE
 // ==========================================
 
@@ -150,6 +300,8 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         avatarSeed: avatarFallback,
         xp: 0,
         nivel: 1,
+        fichas: 0,
+        missoes: normalizarMissoes({}),
         vitorias: 0,
         partidasJogadas: 0,
         vitoriasLiga: 0,
@@ -171,6 +323,8 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
     const eloAtual = dados.elo || 0;
     return {
       ...dados,
+      fichas: dados.fichas || 0,
+      missoes: normalizarMissoes(dados.missoes),
       elo: eloAtual,
       patente: calcularPatente(eloAtual),
       ...calcularNivelPorXp(dados.xp || 0)
@@ -514,5 +668,8 @@ module.exports = {
   calcularNivelPorXp,
   calcularPatente,
   obterRankingTemporada,
-  invalidarCacheRanking
+  invalidarCacheRanking,
+  normalizarMissoes,
+  registrarProgressoMissoes,
+  resgatarMissao
 };

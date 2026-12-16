@@ -7,7 +7,9 @@ const {
   processarXpPartida,
   processarEloRanqueada,
   obterRankingTemporada,
-  invalidarCacheRanking
+  invalidarCacheRanking,
+  registrarProgressoMissoes,
+  resgatarMissao
 } = require('./firebaseAdmin');
 
 const app = express();
@@ -414,8 +416,34 @@ function iniciarFluxoPartida(sala) {
 }
 
 // ==========================================
-// DISTRIBUIÇÃO DE XP E ELO
+// DISTRIBUIÇÃO DE XP, ELO E MISSÕES
 // ==========================================
+
+async function registrarMissoesVencedores(sala, vencedoresIds = [], { venceuPartida = true, venceuTorneio = false } = {}) {
+  try {
+    for (const vencedorId of vencedoresIds) {
+      const jogador = sala.jogadores.find(j => j.id === vencedorId);
+      if (!jogador || jogador.isBot || !jogador.uid || jogador.offline || jogador.abandonou) continue;
+
+      const missoesAtualizadas = await registrarProgressoMissoes(jogador.uid, {
+        regras: sala.regras,
+        modoLiga: Boolean(sala.modoLiga),
+        venceuPartida,
+        venceuTorneio
+      });
+
+      if (missoesAtualizadas) {
+        const sock = io.sockets.sockets.get(jogador.id);
+        if (sock && sock.userProfile) {
+          sock.userProfile.missoes = missoesAtualizadas;
+        }
+        io.to(jogador.id).emit('missoes_atualizadas', missoesAtualizadas);
+      }
+    }
+  } catch (err) {
+    console.error('Erro ao registrar progresso de missões:', err.message);
+  }
+}
 
 async function distribuirXpEAtualizarPerfis(sala, opcoes) {
   try {
@@ -746,6 +774,12 @@ function finalizarPartidaLiga(sala, venceuDesempate = false) {
   if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
   if (sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
 
+  // Registra vitória da rodada para o 1º lugar da rodada (para missões diárias)
+  const vencedoresRodada = sala.jogadores.filter(j => j.posicaoPodio === 1).map(j => j.id);
+  if (vencedoresRodada.length > 0) {
+    registrarMissoesVencedores(sala, vencedoresRodada, { venceuPartida: true, venceuTorneio: false });
+  }
+
   const ehUltimaPartida = venceuDesempate || sala.partidaAtual >= sala.totalPartidas;
 
   if (ehUltimaPartida) {
@@ -789,11 +823,13 @@ function finalizarPartidaLiga(sala, venceuDesempate = false) {
       });
 
       const podioLiga = duplas.map((d, idx) => ({ lugar: idx + 1, ids: [d.j1.id, d.j2.id] }));
+      const campeoesIds = [duplas[0].j1.id, duplas[0].j2.id];
       distribuirXpEAtualizarPerfis(sala, {
-        vencedoresIds: [duplas[0].j1.id, duplas[0].j2.id],
+        vencedoresIds: campeoesIds,
         tipo: 'liga',
         podioLiga
       });
+      registrarMissoesVencedores(sala, campeoesIds, { venceuPartida: false, venceuTorneio: true });
     } else {
       const rankingSolo = [...sala.jogadores].sort((a, b) => (b.pontos || 0) - (a.pontos || 0));
 
@@ -825,11 +861,13 @@ function finalizarPartidaLiga(sala, venceuDesempate = false) {
       });
 
       const podioLiga = rankingSolo.slice(0, 3).map((j, idx) => ({ lugar: idx + 1, ids: [j.id] }));
+      const campeoesIds = [rankingSolo[0].id];
       distribuirXpEAtualizarPerfis(sala, {
-        vencedoresIds: [rankingSolo[0].id],
+        vencedoresIds: campeoesIds,
         tipo: 'liga',
         podioLiga
       });
+      registrarMissoesVencedores(sala, campeoesIds, { venceuPartida: false, venceuTorneio: true });
     }
   } else {
     sala.partidaAtual += 1;
@@ -968,8 +1006,6 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
     }
   }
 
-
-
   cartas.forEach(cartaJogada => {
     const index = jogador.mao.findIndex(c => c.id === cartaJogada.id);
     if (index !== -1) jogador.mao.splice(index, 1);
@@ -1088,6 +1124,7 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
 
       io.to(sala.id).emit('atualizar_jogadores', obterInfoJogadores(sala));
       distribuirXpEAtualizarPerfis(sala, { vencedoresIds, tipo: 'normal' });
+      registrarMissoesVencedores(sala, vencedoresIds, { venceuPartida: true, venceuTorneio: false });
       if (sala.modoRanqueada) {
         distribuirEloRanqueada(sala, { vencedoresIds });
       }
@@ -1271,6 +1308,26 @@ io.on('connection', (socket) => {
   socket.on('obter_ranking_temporada', async () => {
     const ranking = await obterRankingTemporada();
     socket.emit('ranking_temporada_atualizado', ranking);
+  });
+
+  socket.on('resgatar_missao', async ({ uid, missaoId }) => {
+    const uidSeguro = socket.uid || uid;
+    if (!uidSeguro) {
+      return socket.emit('erro', 'Faça login com o Google para resgatar missões.');
+    }
+    try {
+      const resultado = await resgatarMissao(uidSeguro, missaoId);
+      if (resultado.erro) {
+        return socket.emit('erro', resultado.erro);
+      }
+      if (socket.userProfile && resultado.perfilAtualizado) {
+        socket.userProfile = { ...socket.userProfile, ...resultado.perfilAtualizado };
+      }
+      socket.emit('missao_resgatada', resultado);
+    } catch (err) {
+      console.error('Erro ao resgatar missão:', err.message);
+      socket.emit('erro', 'Não foi possível resgatar a missão agora.');
+    }
   });
 
   socket.on('deslogar_usuario', () => {
