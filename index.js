@@ -57,6 +57,8 @@ function obterCosmeticosSocket(socket) {
   return {
     avatarEstilo: perfil?.equipado?.avatar || 'avatar_padrao',
     moldura: perfil?.equipado?.moldura || 'moldura_padrao',
+    temaFrente: perfil?.equipado?.frente || 'frente_padrao',
+    temaVerso: perfil?.equipado?.verso || 'verso_padrao',
     ehVip: Boolean(perfil && usuarioEhVip(perfil))
   };
 }
@@ -106,7 +108,12 @@ function garantirBaralho(sala, qtdNecessaria) {
       const j = Math.floor(Math.random() * (i + 1));
       [cartasParaEmbaralhar[i], cartasParaEmbaralhar[j]] = [cartasParaEmbaralhar[j], cartasParaEmbaralhar[i]];
     }
-    cartasParaEmbaralhar = cartasParaEmbaralhar.map(c => ({ ...c, cor: c.originalCor, valor: c.originalValor }));
+    cartasParaEmbaralhar = cartasParaEmbaralhar.map(c => ({
+      ...c,
+      cor: c.originalCor,
+      valor: c.originalValor,
+      temaFrente: undefined
+    }));
     sala.baralho = cartasParaEmbaralhar.concat(sala.baralho);
     sala.mesa = [topo];
     io.to(sala.id).emit('erro', 'Aviso: O monte acabou! As cartas da mesa foram reembaralhadas.');
@@ -150,6 +157,8 @@ const obterInfoJogadores = (sala) => sala.jogadores.map(j => ({
   avatar: j.avatar,
   avatarEstilo: j.avatarEstilo || 'avatar_padrao',
   moldura: j.moldura || 'moldura_padrao',
+  temaFrente: j.temaFrente || 'frente_padrao',
+  temaVerso: j.temaVerso || 'verso_padrao',
   ehVip: Boolean(j.ehVip),
   qtdCartas: j.mao ? j.mao.length : 0,
   vitorias: j.vitorias || 0,
@@ -1012,7 +1021,10 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
   cartas.forEach(cartaJogada => {
     const index = jogador.mao.findIndex(c => c.id === cartaJogada.id);
     if (index !== -1) jogador.mao.splice(index, 1);
-    sala.mesa.push(cartaJogada);
+    sala.mesa.push({
+      ...cartaJogada,
+      temaFrente: jogador.temaFrente || 'frente_padrao'
+    });
   });
 
   const zerouMao = jogador.mao.length === 0;
@@ -1526,6 +1538,8 @@ io.on('connection', (socket) => {
         jogPre.elo = socket.userProfile?.elo ?? jogPre.elo;
         jogPre.avatarEstilo = cosmeticos.avatarEstilo;
         jogPre.moldura = cosmeticos.moldura;
+        jogPre.temaFrente = cosmeticos.temaFrente;
+        jogPre.temaVerso = cosmeticos.temaVerso;
         jogPre.ehVip = cosmeticos.ehVip;
       }
 
@@ -1659,6 +1673,8 @@ io.on('connection', (socket) => {
         jogadorDesconectado.ip = obterIpSocket(socket);
         jogadorDesconectado.avatarEstilo = cosmeticos.avatarEstilo;
         jogadorDesconectado.moldura = cosmeticos.moldura;
+        jogadorDesconectado.temaFrente = cosmeticos.temaFrente;
+        jogadorDesconectado.temaVerso = cosmeticos.temaVerso;
         jogadorDesconectado.ehVip = cosmeticos.ehVip;
         if (socket.uid) {
           jogadorDesconectado.uid = socket.uid;
@@ -1739,6 +1755,8 @@ io.on('connection', (socket) => {
         avatar: avatarBot,
         avatarEstilo: 'avatar_padrao',
         moldura: 'moldura_padrao',
+        temaFrente: 'frente_padrao',
+        temaVerso: 'verso_padrao',
         ehVip: false,
         isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, abandonou: false, corEquipe: null, isBoss: false, pronto: false
       });
@@ -1810,6 +1828,8 @@ io.on('connection', (socket) => {
             avatar: avatarBot,
             avatarEstilo: 'avatar_padrao',
             moldura: 'moldura_padrao',
+            temaFrente: 'frente_padrao',
+            temaVerso: 'verso_padrao',
             ehVip: false,
             isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, abandonou: false, corEquipe: null, isBoss: false, pronto: false
           });
