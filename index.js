@@ -9,7 +9,10 @@ const {
   obterRankingTemporada,
   invalidarCacheRanking,
   registrarProgressoMissoes,
-  resgatarMissao
+  resgatarMissao,
+  comprarCosmetico,
+  equiparCosmetico,
+  usuarioEhVip
 } = require('./firebaseAdmin');
 
 const app = express();
@@ -47,6 +50,15 @@ function obterIpSocket(socket) {
   const forwarded = socket.handshake.headers['x-forwarded-for'];
   if (forwarded) return forwarded.split(',')[0].trim();
   return socket.handshake.address || '';
+}
+
+function obterCosmeticosSocket(socket) {
+  const perfil = socket.userProfile;
+  return {
+    avatarEstilo: perfil?.equipado?.avatar || 'avatar_padrao',
+    moldura: perfil?.equipado?.moldura || 'moldura_padrao',
+    ehVip: Boolean(perfil && usuarioEhVip(perfil))
+  };
 }
 
 function criarBaralho(regras = 'kaos') {
@@ -136,6 +148,9 @@ const obterInfoJogadores = (sala) => sala.jogadores.map(j => ({
   id: j.id,
   nome: j.nome,
   avatar: j.avatar,
+  avatarEstilo: j.avatarEstilo || 'avatar_padrao',
+  moldura: j.moldura || 'moldura_padrao',
+  ehVip: Boolean(j.ehVip),
   qtdCartas: j.mao ? j.mao.length : 0,
   vitorias: j.vitorias || 0,
   pontos: j.pontos || 0,
@@ -178,7 +193,6 @@ function notificarFila(chaveFila) {
   const fila = filasRanqueadas[chaveFila];
   if (!fila) return;
 
-  // Limpa pré-lobbies inválidos
   filasRanqueadas[chaveFila] = fila.filter(codigo => salas[codigo] && salas[codigo].emFila);
   const totalJogadoresNaFila = filasRanqueadas[chaveFila].reduce(
     (acc, codigo) => acc + (salas[codigo]?.jogadores.length || 0),
@@ -214,7 +228,6 @@ function tentarFormarPartidaRanqueada(chaveFila) {
   const fila = filasRanqueadas[chaveFila];
   if (!fila) return;
 
-  // Filtra pré-lobbies ainda válidos
   filasRanqueadas[chaveFila] = fila.filter(c => salas[c] && salas[c].emFila);
   const filaAtual = filasRanqueadas[chaveFila];
 
@@ -236,7 +249,6 @@ function tentarFormarPartidaRanqueada(chaveFila) {
   let jogadoresPartida = [];
 
   if (isDuplas) {
-    // Alterna as duplas para parceiros ficarem frente a frente: [D1_A, D2_A, D1_B, D2_B]
     const d1 = preLobbies[0].jogadores;
     const d2 = preLobbies[1].jogadores;
     const ordenados = [
@@ -274,14 +286,12 @@ function tentarFormarPartidaRanqueada(chaveFila) {
     }));
   }
 
-  // Atualiza os pré-lobbies originais (mantidos vivos para retorno ao fim da partida)
   preLobbies.forEach(pl => {
     pl.emFila = false;
     pl.status = 'em_partida_ranqueada';
     pl.jogadores.forEach(j => { j.pronto = false; });
   });
 
-  // Cria a sala da partida RanKaos
   salas[codigoPartida] = {
     id: codigoPartida,
     status: 'encontrada',
@@ -307,7 +317,6 @@ function tentarFormarPartidaRanqueada(chaveFila) {
 
   const salaPartida = salas[codigoPartida];
 
-  // Move todos os 4 sockets para a sala da partida
   jogadoresPartida.forEach(j => {
     const sock = io.sockets.sockets.get(j.id);
     if (sock) {
@@ -315,10 +324,8 @@ function tentarFormarPartidaRanqueada(chaveFila) {
     }
   });
 
-  // Notifica os demais que ainda ficaram na fila
   notificarFila(chaveFila);
 
-  // Dispara o aviso de Partida Encontrada por 3 segundos
   io.to(codigoPartida).emit('partida_ranqueada_encontrada', {
     codigoSala: codigoPartida,
     regras,
@@ -507,7 +514,6 @@ async function distribuirEloRanqueada(sala, opcoes) {
         jogador.patente = res.novaPatente;
       }
 
-      // Atualiza também no pré-lobby de origem, se existir
       if (jogador?.preLobbyId && salas[jogador.preLobbyId]) {
         const jogPreLobby = salas[jogador.preLobbyId].jogadores.find(p => p.id === socketId);
         if (jogPreLobby) {
@@ -774,7 +780,6 @@ function finalizarPartidaLiga(sala, venceuDesempate = false) {
   if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
   if (sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
 
-  // Registra vitória da rodada para o 1º lugar da rodada (para missões diárias)
   const vencedoresRodada = sala.jogadores.filter(j => j.posicaoPodio === 1).map(j => j.id);
   if (vencedoresRodada.length > 0) {
     registrarMissoesVencedores(sala, vencedoresRodada, { venceuPartida: true, venceuTorneio: false });
@@ -884,7 +889,6 @@ function estourarTempo(sala, jogador) {
   const jogadorDaVez = sala.jogadores[sala.turnoIndex];
   if (!jogadorDaVez || jogadorDaVez.id !== jogador.id) return;
 
-  // Se algum evento estiver pausando a mesa, reagenda a checagem para não travar
   if ((sala.eventoBateMesa && sala.eventoBateMesa.ativo) || sala.eventoAleatorioEmCurso) {
     agendarTurnoSeguranca(sala, 2000);
     return;
@@ -998,7 +1002,6 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
 
   sala.totalJogadas = (sala.totalJogadas || 0) + 1;
 
-  // Easter egg 67: se jogar exatamente um 6 e um 7 juntos, balança a mesa de todos
   if (cartas.length === 2) {
     const valoresJogados = cartas.map(c => c.originalValor?.toString()).sort();
     if (valoresJogados[0] === '6' && valoresJogados[1] === '7') {
@@ -1090,7 +1093,6 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
         }
       }
     } else {
-      // === MODO NORMAL OU RANKAOS ===
       sala.status = 'finalizado';
       sala.eventoAleatorioEmCurso = false;
       if (sala.botTimer) clearTimeout(sala.botTimer);
@@ -1330,6 +1332,44 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on('comprar_cosmetico', async ({ itemId }) => {
+    if (!socket.uid) {
+      return socket.emit('erro', 'Faça login com o Google para comprar itens na Loja.');
+    }
+    try {
+      const resultado = await comprarCosmetico(socket.uid, itemId);
+      if (resultado.erro) {
+        return socket.emit('erro', resultado.erro);
+      }
+      if (socket.userProfile && resultado.perfilAtualizado) {
+        socket.userProfile = { ...socket.userProfile, ...resultado.perfilAtualizado };
+      }
+      socket.emit('cosmetico_comprado', resultado);
+    } catch (err) {
+      console.error('Erro ao comprar cosmético:', err.message);
+      socket.emit('erro', 'Não foi possível concluir a compra agora.');
+    }
+  });
+
+  socket.on('equipar_cosmetico', async ({ categoria, itemId }) => {
+    if (!socket.uid) {
+      return socket.emit('erro', 'Faça login com o Google para equipar cosméticos.');
+    }
+    try {
+      const resultado = await equiparCosmetico(socket.uid, categoria, itemId);
+      if (resultado.erro) {
+        return socket.emit('erro', resultado.erro);
+      }
+      if (socket.userProfile && resultado.equipado) {
+        socket.userProfile.equipado = resultado.equipado;
+      }
+      socket.emit('cosmetico_equipado', resultado);
+    } catch (err) {
+      console.error('Erro ao equipar cosmético:', err.message);
+      socket.emit('erro', 'Não foi possível equipar este item agora.');
+    }
+  });
+
   socket.on('deslogar_usuario', () => {
     if (socket.uid && usuariosOnline.get(socket.uid) === socket.id) {
       usuariosOnline.delete(socket.uid);
@@ -1348,7 +1388,6 @@ io.on('connection', (socket) => {
         }
         const jogador = sala.jogadores[index];
 
-        // Se estava em fila no RanKaos, tira da fila
         if (sala.modoRanqueada && sala.emFila) {
           sairDaFilaRanqueada(sala);
         }
@@ -1362,7 +1401,6 @@ io.on('connection', (socket) => {
           io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
         } else {
           sala.jogadores.splice(index, 1);
-          // No pré-lobby RanKaos, reseta pronto de quem ficou
           if (sala.modoRanqueada) {
             sala.jogadores.forEach(j => { j.pronto = false; });
           }
@@ -1388,6 +1426,7 @@ io.on('connection', (socket) => {
     const regrasValidas = regras === 'kaos_aleatorio' ? 'kaos_aleatorio' : 'kaos';
     const formatoValido = formato === 'duplas' ? 'duplas' : 'pvp';
     const codigoSala = Math.floor(1000 + Math.random() * 9000).toString();
+    const cosmeticos = obterCosmeticosSocket(socket);
 
     salas[codigoSala] = {
       id: codigoSala,
@@ -1418,6 +1457,7 @@ io.on('connection', (socket) => {
         elo: socket.userProfile.elo || 0,
         nome: nomeJogador,
         avatar,
+        ...cosmeticos,
         isBot: false,
         vitorias: 0,
         pontos: 0,
@@ -1479,10 +1519,14 @@ io.on('connection', (socket) => {
       preLobby.emFila = false;
       const jogPre = preLobby.jogadores.find(j => j.id === socket.id);
       if (jogPre) {
+        const cosmeticos = obterCosmeticosSocket(socket);
         jogPre.pronto = false;
         jogPre.nivel = socket.userProfile?.nivel || jogPre.nivel;
         jogPre.patente = socket.userProfile?.patente || jogPre.patente;
         jogPre.elo = socket.userProfile?.elo ?? jogPre.elo;
+        jogPre.avatarEstilo = cosmeticos.avatarEstilo;
+        jogPre.moldura = cosmeticos.moldura;
+        jogPre.ehVip = cosmeticos.ehVip;
       }
 
       socket.join(preLobbyId);
@@ -1501,6 +1545,8 @@ io.on('connection', (socket) => {
 
   socket.on('criar_sala', ({ nomeJogador, avatar, modoLiga = false, nomeLiga = '' }) => {
     const codigoSala = Math.floor(1000 + Math.random() * 9000).toString();
+    const cosmeticos = obterCosmeticosSocket(socket);
+
     salas[codigoSala] = {
       id: codigoSala,
       status: 'esperando',
@@ -1530,6 +1576,7 @@ io.on('connection', (socket) => {
         elo: socket.userProfile?.elo || 0,
         nome: nomeJogador,
         avatar,
+        ...cosmeticos,
         isBot: false,
         vitorias: 0,
         pontos: 0,
@@ -1557,7 +1604,8 @@ io.on('connection', (socket) => {
   socket.on('entrar_sala', ({ codigoSala, nomeJogador, avatar }) => {
     const sala = salas[codigoSala];
     if (sala) {
-      // Fluxo exclusivo de entrada em pré-lobby RanKaos (Duplas)
+      const cosmeticos = obterCosmeticosSocket(socket);
+
       if (sala.modoRanqueada && sala.status === 'pre_lobby_ranqueada') {
         if (!socket.uid || !socket.userProfile) {
           return socket.emit('erro', 'Faça login com o Google para jogar o RanKaos!');
@@ -1584,6 +1632,7 @@ io.on('connection', (socket) => {
           elo: socket.userProfile.elo || 0,
           nome: nomeJogador,
           avatar,
+          ...cosmeticos,
           isBot: false,
           vitorias: 0,
           pontos: 0,
@@ -1608,6 +1657,9 @@ io.on('connection', (socket) => {
         jogadorDesconectado.offline = false;
         jogadorDesconectado.avatar = avatar;
         jogadorDesconectado.ip = obterIpSocket(socket);
+        jogadorDesconectado.avatarEstilo = cosmeticos.avatarEstilo;
+        jogadorDesconectado.moldura = cosmeticos.moldura;
+        jogadorDesconectado.ehVip = cosmeticos.ehVip;
         if (socket.uid) {
           jogadorDesconectado.uid = socket.uid;
           jogadorDesconectado.nivel = socket.userProfile?.nivel || jogadorDesconectado.nivel;
@@ -1639,6 +1691,7 @@ io.on('connection', (socket) => {
         elo: socket.userProfile?.elo || 0,
         nome: nomeJogador,
         avatar,
+        ...cosmeticos,
         isBot: false,
         vitorias: 0,
         pontos: 0,
@@ -1684,6 +1737,9 @@ io.on('connection', (socket) => {
         elo: 0,
         nome: nomeBot,
         avatar: avatarBot,
+        avatarEstilo: 'avatar_padrao',
+        moldura: 'moldura_padrao',
+        ehVip: false,
         isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, abandonou: false, corEquipe: null, isBoss: false, pronto: false
       });
       io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
@@ -1752,6 +1808,9 @@ io.on('connection', (socket) => {
             elo: 0,
             nome,
             avatar: avatarBot,
+            avatarEstilo: 'avatar_padrao',
+            moldura: 'moldura_padrao',
+            ehVip: false,
             isBot: true, mao: [], disseUno: false, vitorias: 0, pontos: 0, posicaoPodio: null, offline: false, abandonou: false, corEquipe: null, isBoss: false, pronto: false
           });
         });
@@ -1787,7 +1846,6 @@ io.on('connection', (socket) => {
     const s = salas[c];
     const j = s?.jogadores.find(jog => jog.id === socket.id);
     if (!s || !j) return;
-    // Se houver um evento aleatório pausando a mesa, só permite o próprio jogador se proteger (bloqueia denúncias)
     if (s.eventoAleatorioEmCurso && j.mao.length > 2) return;
     efetuarKaos(s, j);
   });

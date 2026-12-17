@@ -14,7 +14,6 @@ function inicializarFirebase() {
     if (process.env.FIREBASE_SERVICE_ACCOUNT) {
       serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
     } else {
-      // Opcional para teste local: se você salvar o json como serviceAccountKey.json (NÃO suba no GitHub!)
       try {
         serviceAccount = require('./serviceAccountKey.json');
       } catch {
@@ -36,6 +35,150 @@ function inicializarFirebase() {
 }
 
 inicializarFirebase();
+
+// ==========================================
+// CATÁLOGO DE COSMÉTICOS E VIP (BACKEND)
+// ==========================================
+
+const EQUIPADO_PADRAO = {
+  frente: 'frente_padrao',
+  verso: 'verso_padrao',
+  moldura: 'moldura_padrao',
+  avatar: 'avatar_padrao'
+};
+
+const CATALOGO_COSMETICOS = [
+  // Frente das cartas (3.000 - 7.000)
+  { id: 'frente_padrao', categoria: 'frente', nome: 'Pop Art Clássico', preco: 0, padrao: true },
+  { id: 'frente_noite', categoria: 'frente', nome: 'Noite Kaótica', preco: 3000 },
+  { id: 'frente_neon', categoria: 'frente', nome: 'Cyberpunk Neon', preco: 5000 },
+  { id: 'frente_ouro', categoria: 'frente', nome: 'Edição Ouro', preco: 7000 },
+  { id: 'frente_vip_imperial', categoria: 'frente', nome: 'VIP Imperial', preco: 0, exclusivoVip: true },
+
+  // Verso das cartas (3.000 - 5.000)
+  { id: 'verso_padrao', categoria: 'verso', nome: 'Clássico KAOS', preco: 0, padrao: true },
+  { id: 'verso_carbono', categoria: 'verso', nome: 'Carbono Dark', preco: 3000 },
+  { id: 'verso_galaxia', categoria: 'verso', nome: 'Galáxia Cósmica', preco: 4000 },
+  { id: 'verso_realeza', categoria: 'verso', nome: 'Realeza Dourada', preco: 5000 },
+  { id: 'verso_vip_imperial', categoria: 'verso', nome: 'VIP Imperial', preco: 0, exclusivoVip: true },
+
+  // Molduras (2.000 - 5.000)
+  { id: 'moldura_padrao', categoria: 'moldura', nome: 'Clássica Preta', preco: 0, padrao: true },
+  { id: 'moldura_neon', categoria: 'moldura', nome: 'Neon Ciano', preco: 2000 },
+  { id: 'moldura_chamas', categoria: 'moldura', nome: 'Chamas do Kaos', preco: 3500 },
+  { id: 'moldura_ouro', categoria: 'moldura', nome: 'Ouro Real', preco: 5000 },
+  { id: 'moldura_vip', categoria: 'moldura', nome: 'Coroa VIP', preco: 0, exclusivoVip: true },
+
+  // Avatares (1.500 - 5.000)
+  { id: 'avatar_padrao', categoria: 'avatar', nome: 'Aventureiro', preco: 0, padrao: true },
+  { id: 'avatar_bottts', categoria: 'avatar', nome: 'Robôs', preco: 1500 },
+  { id: 'avatar_pixel', categoria: 'avatar', nome: 'Pixel Art', preco: 3000 },
+  { id: 'avatar_lorelei', categoria: 'avatar', nome: 'Ilustrado', preco: 5000 }
+];
+
+function usuarioEhVip(dados) {
+  if (!dados?.vipAte) return false;
+  return Number(dados.vipAte) > Date.now();
+}
+
+function normalizarEquipado(equipadoSalvo = {}, inventario = [], ehVip = false) {
+  const resultado = { ...EQUIPADO_PADRAO };
+  for (const cat of Object.keys(EQUIPADO_PADRAO)) {
+    const idSalvo = equipadoSalvo?.[cat];
+    if (!idSalvo) continue;
+    const item = CATALOGO_COSMETICOS.find(i => i.id === idSalvo && i.categoria === cat);
+    if (!item) continue;
+    const possui = item.padrao || (item.exclusivoVip ? ehVip : inventario.includes(item.id));
+    if (possui) resultado[cat] = item.id;
+  }
+  return resultado;
+}
+
+async function comprarCosmetico(uid, itemId) {
+  if (!db || !uid) return { erro: 'Usuário não autenticado.' };
+  const item = CATALOGO_COSMETICOS.find(i => i.id === itemId);
+  if (!item || item.padrao || item.exclusivoVip) {
+    return { erro: 'Este item não está disponível para compra com fichas.' };
+  }
+
+  const userRef = db.collection('users').doc(uid);
+
+  return db.runTransaction(async (t) => {
+    const doc = await t.get(userRef);
+    if (!doc.exists) return { erro: 'Usuário não encontrado.' };
+
+    const dados = doc.data();
+    const inventario = Array.isArray(dados.inventario) ? [...dados.inventario] : [];
+
+    if (inventario.includes(item.id)) {
+      return { erro: 'Você já possui este item no inventário!' };
+    }
+
+    const fichasAtuais = dados.fichas || 0;
+    if (fichasAtuais < item.preco) {
+      return { erro: `Fichas insuficientes! Você precisa de ${item.preco} fichas.` };
+    }
+
+    const novasFichas = fichasAtuais - item.preco;
+    inventario.push(item.id);
+
+    t.set(userRef, { fichas: novasFichas, inventario }, { merge: true });
+
+    return {
+      sucesso: true,
+      nomeItem: item.nome,
+      perfilAtualizado: {
+        fichas: novasFichas,
+        inventario
+      }
+    };
+  });
+}
+
+async function equiparCosmetico(uid, categoria, itemId) {
+  if (!db || !uid) return { erro: 'Usuário não autenticado.' };
+  if (!EQUIPADO_PADRAO[categoria]) return { erro: 'Categoria inválida.' };
+
+  const item = CATALOGO_COSMETICOS.find(i => i.id === itemId && i.categoria === categoria);
+  if (!item) return { erro: 'Item inválido.' };
+
+  const userRef = db.collection('users').doc(uid);
+  const doc = await userRef.get();
+  if (!doc.exists) return { erro: 'Usuário não encontrado.' };
+
+  const dados = doc.data();
+  const ehVip = usuarioEhVip(dados);
+  const inventario = Array.isArray(dados.inventario) ? dados.inventario : [];
+  const possui = item.padrao || (item.exclusivoVip ? ehVip : inventario.includes(item.id));
+
+  if (!possui) {
+    return { erro: item.exclusivoVip ? 'Item exclusivo para assinantes VIP!' : 'Você não possui este item.' };
+  }
+
+  const equipado = normalizarEquipado(dados.equipado, inventario, ehVip);
+  equipado[categoria] = item.id;
+
+  await userRef.set({ equipado }, { merge: true });
+  return { sucesso: true, equipado };
+}
+
+async function ativarPasseVip(uid, dias = 30, bonusFichas = 1500) {
+  if (!db || !uid) return { erro: 'Usuário inválido.' };
+  const userRef = db.collection('users').doc(uid);
+
+  return db.runTransaction(async (t) => {
+    const doc = await t.get(userRef);
+    if (!doc.exists) return { erro: 'Usuário não encontrado.' };
+
+    const dados = doc.data();
+    const base = usuarioEhVip(dados) ? Number(dados.vipAte) : Date.now();
+    const novoVipAte = base + dias * 24 * 60 * 60 * 1000;
+    const novasFichas = (dados.fichas || 0) + bonusFichas;
+
+    t.set(userRef, { vipAte: novoVipAte, fichas: novasFichas }, { merge: true });
+    return { sucesso: true, vipAte: novoVipAte, fichas: novasFichas };
+  });
+}
 
 // ==========================================
 // FÓRMULAS DE NÍVEL E PATENTE (RANKAOS)
@@ -87,11 +230,9 @@ function calcularSoftReset(eloAnterior = 0) {
   return Math.min(Math.max(reduzido, 0), 1000);
 }
 
-// Verifica se virou o trimestre e aplica o Soft Reset preservando XP, Nível e histórico
 async function verificarEAplicarSoftReset(userRef, dados) {
   const temporadaAtual = obterTemporadaAtual();
 
-  // Conta antiga sem o campo: apenas registra a temporada atual sem resetar agora
   if (!dados.temporadaAtual) {
     await userRef.update({ temporadaAtual });
     return { ...dados, temporadaAtual };
@@ -130,14 +271,16 @@ async function verificarEAplicarSoftReset(userRef, dados) {
 }
 
 // ==========================================
-// SISTEMA DE FICHAS E MISSÕES DIÁRIAS/SEMANAIS
+// SISTEMA DE FICHAS E MISSÕES DIÁRIAS/SEMANAIS (+ VIP)
 // ==========================================
 
 const MISSOES_CONFIG = {
-  d1: { tipo: 'diaria', meta: 2, fichas: 50, xp: 30, titulo: 'Aquecimento', desc: 'Vença 2 partidas Casuais ou de Torneio' },
-  d2: { tipo: 'diaria', meta: 5, fichas: 50, xp: 40, titulo: 'Embalado', desc: 'Vença 5 partidas Casuais ou de Torneio' },
-  d3: { tipo: 'diaria', meta: 7, fichas: 50, xp: 50, titulo: 'Imparável', desc: 'Vença 7 partidas Casuais ou de Torneio' },
-  s1: { tipo: 'semanal', metaKaos: 15, metaTorneios: 3, fichas: 500, xp: 150, titulo: 'Mestre do Kaos', desc: 'Vença 15 partidas (Kaos / Kaos Aleatório) ou 3 Torneios' }
+  d1: { tipo: 'diaria', meta: 2, fichas: 50, xp: 30 },
+  d2: { tipo: 'diaria', meta: 5, fichas: 50, xp: 40 },
+  d3: { tipo: 'diaria', meta: 7, fichas: 50, xp: 50 },
+  s1: { tipo: 'semanal', metaKaos: 15, metaTorneios: 3, fichas: 500, xp: 150 },
+  vd1: { tipo: 'diaria_vip', meta: 3, fichas: 100, xp: 50, requerVip: true },
+  vs1: { tipo: 'semanal_vip', meta: 10, fichas: 500, xp: 200, requerVip: true }
 };
 
 function getDataBrasilia() {
@@ -175,10 +318,13 @@ function normalizarMissoes(missoesSalvas = {}) {
     diaId: diaAtual,
     semanaId: semanaAtual,
     vitoriasDiarias: mesmoDia ? (missoesSalvas.vitoriasDiarias || 0) : 0,
+    vitoriasQualquerDiaria: mesmoDia ? (missoesSalvas.vitoriasQualquerDiaria || 0) : 0,
     diariasResgatadas: mesmoDia ? (missoesSalvas.diariasResgatadas || []) : [],
     vitoriasKaosSemanal: mesmaSemana ? (missoesSalvas.vitoriasKaosSemanal || 0) : 0,
     torneiosVencidosSemanal: mesmaSemana ? (missoesSalvas.torneiosVencidosSemanal || 0) : 0,
-    semanalResgatada: mesmaSemana ? Boolean(missoesSalvas.semanalResgatada) : false
+    vitoriasQualquerSemanal: mesmaSemana ? (missoesSalvas.vitoriasQualquerSemanal || 0) : 0,
+    semanalResgatada: mesmaSemana ? Boolean(missoesSalvas.semanalResgatada) : false,
+    semanalVipResgatada: mesmaSemana ? Boolean(missoesSalvas.semanalVipResgatada) : false
   };
 }
 
@@ -193,17 +339,19 @@ async function registrarProgressoMissoes(uid, { regras, modoLiga = false, venceu
     const dados = doc.data();
     const missoes = normalizarMissoes(dados.missoes);
 
-    // Diárias: vencer partidas casuais ou de torneio (Liga)
+    if (venceuPartida) {
+      missoes.vitoriasQualquerDiaria += 1;
+      missoes.vitoriasQualquerSemanal += 1;
+    }
+
     if (venceuPartida && (regras === 'casual' || modoLiga)) {
       missoes.vitoriasDiarias += 1;
     }
 
-    // Semanal: vencer 15 partidas no modo Kaos ou Kaos Aleatório
     if (venceuPartida && (regras === 'kaos' || regras === 'kaos_aleatorio')) {
       missoes.vitoriasKaosSemanal += 1;
     }
 
-    // Semanal (alternativa): vencer 3 torneios (Liga do Kaos)
     if (venceuTorneio) {
       missoes.torneiosVencidosSemanal += 1;
     }
@@ -224,7 +372,12 @@ async function resgatarMissao(uid, missaoId) {
     if (!doc.exists) return { erro: 'Usuário não encontrado.' };
 
     const dados = doc.data();
+    const ehVip = usuarioEhVip(dados);
     const missoes = normalizarMissoes(dados.missoes);
+
+    if (cfg.requerVip && !ehVip) {
+      return { erro: 'Esta missão é exclusiva para assinantes do Passe VIP.' };
+    }
 
     if (cfg.tipo === 'diaria') {
       if (missoes.diariasResgatadas.includes(missaoId)) {
@@ -234,7 +387,15 @@ async function resgatarMissao(uid, missaoId) {
         return { erro: 'Você ainda não completou esta missão.' };
       }
       missoes.diariasResgatadas.push(missaoId);
-    } else {
+    } else if (cfg.tipo === 'diaria_vip') {
+      if (missoes.diariasResgatadas.includes(missaoId)) {
+        return { erro: 'Missão VIP já resgatada hoje.' };
+      }
+      if (missoes.vitoriasQualquerDiaria < cfg.meta) {
+        return { erro: 'Você ainda não completou esta missão VIP.' };
+      }
+      missoes.diariasResgatadas.push(missaoId);
+    } else if (cfg.tipo === 'semanal') {
       if (missoes.semanalResgatada) {
         return { erro: 'Missão semanal já resgatada nesta semana.' };
       }
@@ -245,6 +406,14 @@ async function resgatarMissao(uid, missaoId) {
         return { erro: 'Você ainda não completou a missão semanal.' };
       }
       missoes.semanalResgatada = true;
+    } else if (cfg.tipo === 'semanal_vip') {
+      if (missoes.semanalVipResgatada) {
+        return { erro: 'Missão semanal VIP já resgatada nesta semana.' };
+      }
+      if (missoes.vitoriasQualquerSemanal < cfg.meta) {
+        return { erro: 'Você ainda não completou a missão semanal VIP.' };
+      }
+      missoes.semanalVipResgatada = true;
     }
 
     const novasFichas = (dados.fichas || 0) + cfg.fichas;
@@ -301,6 +470,9 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         xp: 0,
         nivel: 1,
         fichas: 0,
+        vipAte: 0,
+        inventario: [],
+        equipado: { ...EQUIPADO_PADRAO },
         missoes: normalizarMissoes({}),
         vitorias: 0,
         partidasJogadas: 0,
@@ -315,15 +487,23 @@ async function verificarTokenEBuscarPerfil(idToken, nomeFallback = 'Jogador', av
         criadoEm: FieldValue.serverTimestamp()
       };
       await userRef.set(novoPerfil);
-      return { ...novoPerfil, ...calcularNivelPorXp(0) };
+      return { ...novoPerfil, ehVip: false, ...calcularNivelPorXp(0) };
     }
 
     let dados = doc.data();
     dados = await verificarEAplicarSoftReset(userRef, dados);
     const eloAtual = dados.elo || 0;
+    const ehVip = usuarioEhVip(dados);
+    const inventario = Array.isArray(dados.inventario) ? dados.inventario : [];
+    const equipado = normalizarEquipado(dados.equipado, inventario, ehVip);
+
     return {
       ...dados,
       fichas: dados.fichas || 0,
+      vipAte: dados.vipAte || 0,
+      ehVip,
+      inventario,
+      equipado,
       missoes: normalizarMissoes(dados.missoes),
       elo: eloAtual,
       patente: calcularPatente(eloAtual),
@@ -359,7 +539,6 @@ function registrarECalcularMultiplicadorConfronto(uid, oponentesUids) {
     if (atual > maiorRepeticao) maiorRepeticao = atual;
   });
 
-  // Retorno decrescente: 1ª a 3ª = 100%, 4ª = 50%, 5ª+ = 0%
   if (maiorRepeticao <= 3) return 1.0;
   if (maiorRepeticao === 4) return 0.5;
   return 0.0;
@@ -379,7 +558,7 @@ function detectarAdversariosMesmoIp(sala, humanosLogados) {
 }
 
 // ==========================================
-// DISTRIBUIÇÃO DE XP COM TRAVAS ANTI-CHEAT
+// DISTRIBUIÇÃO DE XP COM TRAVAS ANTI-CHEAT (+ BÔNUS VIP)
 // ==========================================
 
 async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', podioLiga = [] }) {
@@ -388,7 +567,6 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
   const duracaoSegundos = sala.iniciadaEm ? Math.floor((Date.now() - sala.iniciadaEm) / 1000) : 0;
   const totalJogadas = sala.totalJogadas || 0;
 
-  // Trava 1: Tempo mínimo (15s) e jogadas mínimas (4)
   if (duracaoSegundos < 15 || totalJogadas < 4) {
     return { motivoBloqueio: 'Partida muito curta para gerar XP (mín. 15s e 4 jogadas).' };
   }
@@ -396,7 +574,6 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
   const humanosLogados = sala.jogadores.filter(j => !j.isBot && j.uid);
   if (humanosLogados.length === 0) return {};
 
-  // Trava 2: Detectar IPs repetidos na sala
   const contagemIps = {};
   humanosLogados.forEach(j => {
     if (j.ip) contagemIps[j.ip] = (contagemIps[j.ip] || 0) + 1;
@@ -430,12 +607,10 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
         else xpBase = 35;
       }
     } else if (soloContraBots) {
-      // Partida normal solo contra bots ou só contra convidados (50 XP vitória / 20 XP derrota)
       xpBase = venceu ? 50 : 20;
       aviso = 'XP reduzido (ganhe mais xp jogando contra jogadores logados)';
     }
 
-    // Trava 4: Mesmo IP detectado na sala (em duplas RanKaos, permite parceiro na mesma rede)
     const mesmoIpBloqueado = sala.modoRanqueada
       ? detectarAdversariosMesmoIp(sala, humanosLogados)
       : (jogador.ip && contagemIps[jogador.ip] > 1);
@@ -445,7 +620,6 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
       aviso = 'XP reduzido (múltiplas contas na mesma rede)';
     }
 
-    // Trava 5: Retorno decrescente contra os mesmos oponentes hoje
     if (outrosLogados.length > 0) {
       const multConfronto = registrarECalcularMultiplicadorConfronto(
         jogador.uid,
@@ -455,14 +629,16 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
       if (multConfronto === 0) aviso = 'Limite diário de XP atingido contra estes oponentes';
     }
 
-    const xpGanho = Math.round(xpBase * multiplicador);
-
     try {
       const userRef = db.collection('users').doc(jogador.uid);
       const doc = await userRef.get();
       if (!doc.exists) continue;
 
       const dadosAtuais = doc.data();
+      const ehVip = usuarioEhVip(dadosAtuais);
+      const multVip = ehVip ? 1.5 : 1.0;
+
+      const xpGanho = Math.round(xpBase * multiplicador * multVip);
       const novoXpTotal = (dadosAtuais.xp || 0) + xpGanho;
       const infoNivel = calcularNivelPorXp(novoXpTotal);
 
@@ -485,6 +661,7 @@ async function processarXpPartida(sala, { vencedoresIds = [], tipo = 'normal', p
       resultadosXp[jogador.id] = {
         xpGanho,
         novoXpTotal,
+        bonusVip: ehVip && xpGanho > 0,
         subiuDeNivel: infoNivel.nivel > (dadosAtuais.nivel || 1),
         ...infoNivel,
         aviso
@@ -507,7 +684,6 @@ async function processarEloRanqueada(sala, { vencedoresIds = [] }) {
   const humanosLogados = sala.jogadores.filter(j => !j.isBot && j.uid);
   if (humanosLogados.length < 2) return {};
 
-  // Trava anti-farm: adversários na mesma rede não alteram Elo
   if (detectarAdversariosMesmoIp(sala, humanosLogados)) {
     return { motivoBloqueio: 'Pontos do RanKaos bloqueados (adversários na mesma rede).' };
   }
@@ -596,7 +772,7 @@ let cacheRanking = {
   jogadores: [],
   atualizadoEm: 0
 };
-const CACHE_RANKING_TTL_MS = 60 * 1000; // 1 minuto
+const CACHE_RANKING_TTL_MS = 60 * 1000;
 
 function invalidarCacheRanking() {
   cacheRanking.atualizadoEm = 0;
@@ -618,7 +794,6 @@ async function obterRankingTemporada(forcarAtualizacao = false) {
   }
 
   try {
-    // Busca os 30 maiores Elos (usa índice simples automático do Firestore)
     const snapshot = await db
       .collection('users')
       .orderBy('elo', 'desc')
@@ -640,6 +815,7 @@ async function obterRankingTemporada(forcarAtualizacao = false) {
           elo: eloEfetivo,
           patente: calcularPatente(eloEfetivo),
           nivel: dados.nivel || 1,
+          ehVip: usuarioEhVip(dados),
           vitoriasRanqueadas: dados.vitoriasRanqueadas || 0
         });
       }
@@ -671,5 +847,9 @@ module.exports = {
   invalidarCacheRanking,
   normalizarMissoes,
   registrarProgressoMissoes,
-  resgatarMissao
+  resgatarMissao,
+  comprarCosmetico,
+  equiparCosmetico,
+  ativarPasseVip,
+  usuarioEhVip
 };
