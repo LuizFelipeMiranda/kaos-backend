@@ -1520,10 +1520,21 @@ io.on('connection', (socket) => {
     const salaPartida = salas[codigoPartida];
     if (!salaPartida || !salaPartida.modoRanqueada) return;
 
-    const jogador = salaPartida.jogadores.find(j => j.id === socket.id);
+    const jogadorIndex = salaPartida.jogadores.findIndex(j => j.id === socket.id);
+    const jogador = jogadorIndex !== -1 ? salaPartida.jogadores[jogadorIndex] : null;
     const preLobbyId = jogador?.preLobbyId;
 
     socket.leave(codigoPartida);
+
+    if (jogadorIndex !== -1 && salaPartida.status !== 'pre_lobby_ranqueada') {
+      salaPartida.jogadores.splice(jogadorIndex, 1);
+      if (!salaPartida.jogadores.some(j => !j.isBot && !j.offline)) {
+        if (salaPartida.botTimer) clearTimeout(salaPartida.botTimer);
+        if (salaPartida.turnoTimer) clearTimeout(salaPartida.turnoTimer);
+        if (salaPartida.eventoAleatorioTimer) clearTimeout(salaPartida.eventoAleatorioTimer);
+        delete salas[codigoPartida];
+      }
+    }
 
     if (preLobbyId && salas[preLobbyId]) {
       const preLobby = salas[preLobbyId];
@@ -1685,8 +1696,12 @@ io.on('connection', (socket) => {
         socket.join(codigoSala);
         socket.emit('entrou_na_sala', codigoSala);
         emitirConfigSala(sala);
-        if (sala.status === 'jogando' || sala.status === 'sorteando') {
-          socket.emit('partida_iniciada', { minhaMao: jogadorDesconectado.mao, cartaMesa: sala.mesa[sala.mesa.length - 1], turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido, comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas, infoJogadores: obterInfoJogadores(sala), resetarTempo: false, jogadaBossAtiva: sala.jogadaBossAtiva || 1 });
+        if (sala.status === 'sorteando') {
+          if (sala.jogadores[sala.turnoIndex]) {
+            socket.emit('sorteando_primeiro_jogador', sala.jogadores[sala.turnoIndex].id);
+          }
+        } else if (sala.status === 'jogando' && Array.isArray(sala.mesa) && sala.mesa.length > 0) {
+          socket.emit('partida_iniciada', { minhaMao: jogadorDesconectado.mao || [], cartaMesa: sala.mesa[sala.mesa.length - 1], turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido, comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas, infoJogadores: obterInfoJogadores(sala), resetarTempo: false, jogadaBossAtiva: sala.jogadaBossAtiva || 1 });
         }
         io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
         io.to(codigoSala).emit('erro', `${nomeJogador} reconectou-se à partida!`);
