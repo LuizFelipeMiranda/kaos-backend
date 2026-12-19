@@ -48,8 +48,9 @@ const EQUIPADO_PADRAO = {
 };
 
 const CATALOGO_COSMETICOS = [
-  // Frente das cartas (3.000 - 7.000)
+  // Frente das cartas (1.000 - 7.000)
   { id: 'frente_padrao', categoria: 'frente', nome: 'Pop Art Clássico', preco: 0, padrao: true },
+  { id: 'frente_minimalista', categoria: 'frente', nome: 'Minimalista', preco: 1000 },
   { id: 'frente_noite', categoria: 'frente', nome: 'Noite Kaótica', preco: 3000 },
   { id: 'frente_neon', categoria: 'frente', nome: 'Cyberpunk Neon', preco: 5000 },
   { id: 'frente_ouro', categoria: 'frente', nome: 'Edição Ouro', preco: 7000 },
@@ -69,8 +70,9 @@ const CATALOGO_COSMETICOS = [
   { id: 'moldura_ouro', categoria: 'moldura', nome: 'Ouro Real', preco: 5000 },
   { id: 'moldura_vip', categoria: 'moldura', nome: 'Coroa VIP', preco: 0, exclusivoVip: true },
 
-  // Avatares (1.500 - 5.000)
+  // Avatares (1.000 - 5.000)
   { id: 'avatar_padrao', categoria: 'avatar', nome: 'Aventureiro', preco: 0, padrao: true },
+  { id: 'avatar_big_ears', categoria: 'avatar', nome: 'Big Ears', preco: 1000 },
   { id: 'avatar_bottts', categoria: 'avatar', nome: 'Robôs', preco: 1500 },
   { id: 'avatar_pixel', categoria: 'avatar', nome: 'Pixel Art', preco: 3000 },
   { id: 'avatar_lorelei', categoria: 'avatar', nome: 'Ilustrado', preco: 5000 }
