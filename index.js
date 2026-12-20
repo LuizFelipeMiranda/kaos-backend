@@ -1363,12 +1363,12 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('equipar_cosmetico', async ({ categoria, itemId }) => {
+  socket.on('equipar_cosmetico', async ({ categoria, itemId, slotIndex }) => {
     if (!socket.uid) {
       return socket.emit('erro', 'Faça login com o Google para equipar cosméticos.');
     }
     try {
-      const resultado = await equiparCosmetico(socket.uid, categoria, itemId);
+      const resultado = await equiparCosmetico(socket.uid, categoria, itemId, slotIndex);
       if (resultado.erro) {
         return socket.emit('erro', resultado.erro);
       }
@@ -1887,7 +1887,10 @@ io.on('connection', (socket) => {
   socket.on('comprar_carta', (c) => { const s = salas[c]; efetuarCompra(s, s?.jogadores.find(j => j.id === socket.id)); });
   socket.on('passar_vez', (c) => { const s = salas[c]; efetuarPassagem(s, s?.jogadores.find(j => j.id === socket.id)); });
   socket.on('bater_mesa', (c) => { const s = salas[c]; const j = s?.jogadores.find(j => j.id === socket.id); if (j) efetuarBaterMesa(s, j); });
-  socket.on('enviar_emote', ({ codigoSala, emote }) => { io.to(codigoSala).emit('emote_recebido', { id: socket.id, emote }); });
+  socket.on('enviar_emote', ({ codigoSala, emote }) => {
+    if (!codigoSala || typeof emote !== 'string' || !emote.trim()) return;
+    io.to(codigoSala).emit('emote_recebido', { id: socket.id, emote: emote.trim() });
+  });
   socket.on('sair_sala', (c) => { socket.leave(c); removerJogador(socket.id); });
   socket.on('disconnect', () => {
     if (socket.uid && usuariosOnline.get(socket.uid) === socket.id) {

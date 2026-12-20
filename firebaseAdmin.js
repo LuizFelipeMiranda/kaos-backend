@@ -40,11 +40,21 @@ inicializarFirebase();
 // CATÁLOGO DE COSMÉTICOS E VIP (BACKEND)
 // ==========================================
 
+const EMOTES_PADRAO = [
+  'emote_coracao_vermelho',
+  'emote_coracao_amarelo',
+  'emote_coracao_azul',
+  'emote_coracao_verde',
+  'emote_like',
+  'emote_dislike'
+];
+
 const EQUIPADO_PADRAO = {
   frente: 'frente_padrao',
   verso: 'verso_padrao',
   moldura: 'moldura_padrao',
-  avatar: 'avatar_padrao'
+  avatar: 'avatar_padrao',
+  emotes: [...EMOTES_PADRAO]
 };
 
 const CATALOGO_COSMETICOS = [
@@ -75,7 +85,24 @@ const CATALOGO_COSMETICOS = [
   { id: 'avatar_big_ears', categoria: 'avatar', nome: 'Big Ears', preco: 1000 },
   { id: 'avatar_bottts', categoria: 'avatar', nome: 'Robôs', preco: 1500 },
   { id: 'avatar_pixel', categoria: 'avatar', nome: 'Pixel Art', preco: 3000 },
-  { id: 'avatar_lorelei', categoria: 'avatar', nome: 'Ilustrado', preco: 5000 }
+  { id: 'avatar_lorelei', categoria: 'avatar', nome: 'Ilustrado', preco: 5000 },
+
+  // Emojis / Stickers Pop Art (800 - 1.800)
+  { id: 'emote_coracao_vermelho', categoria: 'emote', nome: 'Coração Vermelho', preco: 0, padrao: true },
+  { id: 'emote_coracao_amarelo', categoria: 'emote', nome: 'Coração Amarelo', preco: 0, padrao: true },
+  { id: 'emote_coracao_azul', categoria: 'emote', nome: 'Coração Azul', preco: 0, padrao: true },
+  { id: 'emote_coracao_verde', categoria: 'emote', nome: 'Coração Verde', preco: 0, padrao: true },
+  { id: 'emote_like', categoria: 'emote', nome: 'Polegar pra Cima', preco: 0, padrao: true },
+  { id: 'emote_dislike', categoria: 'emote', nome: 'Polegar pra Baixo', preco: 0, padrao: true },
+  { id: 'emote_sono', categoria: 'emote', nome: 'Sono', preco: 800 },
+  { id: 'emote_coco', categoria: 'emote', nome: 'Cocôzinho', preco: 1000 },
+  { id: 'emote_bravo', categoria: 'emote', nome: 'Bravo', preco: 1000 },
+  { id: 'emote_oculos', categoria: 'emote', nome: 'Estiloso', preco: 1200 },
+  { id: 'emote_dedo_meio', categoria: 'emote', nome: 'Dedo do Meio', preco: 1200 },
+  { id: 'emote_desesperado', categoria: 'emote', nome: 'Desesperado', preco: 1500 },
+  { id: 'emote_arregalar_olhos', categoria: 'emote', nome: 'Entediado', preco: 1800 },
+  { id: 'emote_risos', categoria: 'emote', nome: 'Risos', preco: 1200 },
+  { id: 'emote_67', categoria: 'emote', nome: '67', preco: 1200 }
 ];
 
 function usuarioEhVip(dados) {
@@ -84,14 +111,29 @@ function usuarioEhVip(dados) {
 }
 
 function normalizarEquipado(equipadoSalvo = {}, inventario = [], ehVip = false) {
-  const resultado = { ...EQUIPADO_PADRAO };
-  for (const cat of Object.keys(EQUIPADO_PADRAO)) {
+  const resultado = {
+    frente: EQUIPADO_PADRAO.frente,
+    verso: EQUIPADO_PADRAO.verso,
+    moldura: EQUIPADO_PADRAO.moldura,
+    avatar: EQUIPADO_PADRAO.avatar,
+    emotes: [...EMOTES_PADRAO]
+  };
+  for (const cat of ['frente', 'verso', 'moldura', 'avatar']) {
     const idSalvo = equipadoSalvo?.[cat];
     if (!idSalvo) continue;
     const item = CATALOGO_COSMETICOS.find(i => i.id === idSalvo && i.categoria === cat);
     if (!item) continue;
     const possui = item.padrao || (item.exclusivoVip ? ehVip : inventario.includes(item.id));
     if (possui) resultado[cat] = item.id;
+  }
+  const emotesSalvos = Array.isArray(equipadoSalvo?.emotes) ? equipadoSalvo.emotes : [];
+  for (let i = 0; i < EMOTES_PADRAO.length; i++) {
+    const idSalvo = emotesSalvos[i];
+    if (!idSalvo) continue;
+    const item = CATALOGO_COSMETICOS.find(it => it.id === idSalvo && it.categoria === 'emote');
+    if (!item) continue;
+    const possui = item.padrao || (item.exclusivoVip ? ehVip : inventario.includes(item.id));
+    if (possui) resultado.emotes[i] = item.id;
   }
   return resultado;
 }
@@ -137,9 +179,10 @@ async function comprarCosmetico(uid, itemId) {
   });
 }
 
-async function equiparCosmetico(uid, categoria, itemId) {
+async function equiparCosmetico(uid, categoria, itemId, slotIndex = null) {
   if (!db || !uid) return { erro: 'Usuário não autenticado.' };
-  if (!EQUIPADO_PADRAO[categoria]) return { erro: 'Categoria inválida.' };
+  const categoriaValida = ['frente', 'verso', 'moldura', 'avatar', 'emote'].includes(categoria);
+  if (!categoriaValida) return { erro: 'Categoria inválida.' };
 
   const item = CATALOGO_COSMETICOS.find(i => i.id === itemId && i.categoria === categoria);
   if (!item) return { erro: 'Item inválido.' };
@@ -158,7 +201,15 @@ async function equiparCosmetico(uid, categoria, itemId) {
   }
 
   const equipado = normalizarEquipado(dados.equipado, inventario, ehVip);
-  equipado[categoria] = item.id;
+  if (categoria === 'emote') {
+    const idx = Number(slotIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= EMOTES_PADRAO.length) {
+      return { erro: 'Slot de emoji inválido (use de 1 a 6).' };
+    }
+    equipado.emotes[idx] = item.id;
+  } else {
+    equipado[categoria] = item.id;
+  }
 
   await userRef.set({ equipado }, { merge: true });
   return { sucesso: true, equipado };
