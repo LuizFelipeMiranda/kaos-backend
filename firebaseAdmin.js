@@ -395,9 +395,6 @@ async function registrarProgressoMissoes(uid, { regras, modoLiga = false, venceu
     if (venceuPartida) {
       missoes.vitoriasQualquerDiaria += 1;
       missoes.vitoriasQualquerSemanal += 1;
-    }
-
-    if (venceuPartida && (regras === 'casual' || modoLiga)) {
       missoes.vitoriasDiarias += 1;
     }
 
