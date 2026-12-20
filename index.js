@@ -1091,6 +1091,22 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
           io.to(sala.id).emit('erro', `🏅 ${lugarAtual}º Lugar: ${jogador.nome} & ${parceiro?.nome} (+${pontosGanhos} pts)!`);
 
           if (sala.podioAtual.length >= 2) {
+            const idxTerceiro = sala.jogadores.findIndex(j => !j.posicaoPodio);
+            if (idxTerceiro !== -1) {
+              const j3a = sala.jogadores[idxTerceiro];
+              const j3b = sala.jogadores[(idxTerceiro + 3) % 6];
+              const pontosTerceiro = tabelaPontos[2];
+
+              j3a.posicaoPodio = 3;
+              j3a.pontos = (j3a.pontos || 0) + pontosTerceiro;
+
+              if (j3b && j3b.id !== j3a.id && !j3b.posicaoPodio) {
+                j3b.posicaoPodio = 3;
+                j3b.pontos = (j3b.pontos || 0) + pontosTerceiro;
+              }
+
+              sala.podioAtual.push({ lugar: 3, nomes: `${j3a.nome} & ${j3b?.nome}`, pontos: pontosTerceiro });
+            }
             encerrouPartidaNaJogada = true;
           }
         } else {
