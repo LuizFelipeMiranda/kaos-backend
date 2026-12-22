@@ -160,7 +160,7 @@ const obterInfoJogadores = (sala) => sala.jogadores.map(j => ({
   temaFrente: j.temaFrente || 'frente_padrao',
   temaVerso: j.temaVerso || 'verso_padrao',
   ehVip: Boolean(j.ehVip),
-  qtdCartas: j.mao ? j.mao.length : 0,
+  qtdCartas: sala.invisibilidadeAtiva ? null : (j.mao ? j.mao.length : 0),
   vitorias: j.vitorias || 0,
   pontos: j.pontos || 0,
   posicaoPodio: j.posicaoPodio || null,
@@ -365,6 +365,7 @@ function iniciarFluxoPartida(sala) {
   sala.podioAtual = [];
   sala.resolvendoEfeitoCarta = null;
   sala.eventoAleatorioEmCurso = false;
+  sala.invisibilidadeAtiva = false;
   sala.jogadores.forEach(j => { j.posicaoPodio = null; });
 
   if (sala.regras === 'boss') {
@@ -417,7 +418,8 @@ function iniciarFluxoPartida(sala) {
           comprasAcumuladas: sala.comprasAcumuladas,
           infoJogadores: obterInfoJogadores(sala),
           resetarTempo: true,
-          jogadaBossAtiva: sala.jogadaBossAtiva || 1
+          jogadaBossAtiva: sala.jogadaBossAtiva || 1,
+          invisibilidadeAtiva: Boolean(sala.invisibilidadeAtiva)
         });
       }
     });
@@ -556,7 +558,8 @@ function emitirAtualizacao(sala, resetarTempo = true) {
         minhaMao: jogador.mao, cartaMesa: sala.mesa[sala.mesa.length - 1],
         turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido,
         comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas,
-        infoJogadores: obterInfoJogadores(sala), resetarTempo: resetarTempo, jogadaBossAtiva: sala.jogadaBossAtiva || 1
+        infoJogadores: obterInfoJogadores(sala), resetarTempo: resetarTempo, jogadaBossAtiva: sala.jogadaBossAtiva || 1,
+        invisibilidadeAtiva: Boolean(sala.invisibilidadeAtiva)
       });
     }
   });
@@ -618,7 +621,8 @@ function dispararEventoAleatorio(sala) {
     { id: 'igualar', titulo: "⚖️ BALANCEAMENTO!", descricao: "As mãos de todos os jogadores serão igualadas para a maior ou menor quantidade na mesa!" },
     { id: 'espiar', titulo: "👀 FIQUE DE OLHO!", descricao: "Espie as cartas do próximo jogador!" },
     { id: 'presente', titulo: "😈 PRESENTE KAÓTICO!", descricao: "Todos recebem uma carta de compra!" },
-    { id: 'descarte_metade', titulo: "🗑️ QUEIMA DE ESTOQUE!", descricao: "Todos descartam metade de suas cartas!" }
+    { id: 'descarte_metade', titulo: "🗑️ QUEIMA DE ESTOQUE!", descricao: "Todos descartam metade de suas cartas!" },
+    { id: 'invisibilidade', titulo: "👻 INVISIBILIDADE!", descricao: "Ninguém vê as cartas nem a quantidade dos outros até o próximo evento!" }
   ];
 
   const evento = eventos[Math.floor(Math.random() * eventos.length)];
@@ -641,7 +645,12 @@ function executarEventoAleatorio(sala, eventoId) {
   const ativos = sala.jogadores.filter(j => !j.posicaoPodio);
   if (ativos.length === 0) return;
 
-  if (eventoId === 'inverter') {
+  // Desativa invisibilidade anterior ao disparar qualquer novo evento
+  sala.invisibilidadeAtiva = false;
+
+  if (eventoId === 'invisibilidade') {
+    sala.invisibilidadeAtiva = true;
+  } else if (eventoId === 'inverter') {
     sala.sentido *= -1;
   } else if (eventoId === 'passar_mao') {
     if (ativos.length > 1) {
@@ -784,6 +793,7 @@ function finalizarPartidaLiga(sala, venceuDesempate = false) {
   sala.status = 'finalizado';
   sala.resolvendoEfeitoCarta = null;
   sala.eventoAleatorioEmCurso = false;
+  sala.invisibilidadeAtiva = false;
   sala.eventoBateMesa = { ativo: false, jogadoresQueBateram: [], punicao: 0 };
   if (sala.botTimer) clearTimeout(sala.botTimer);
   if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
@@ -1123,6 +1133,7 @@ function efetuarJogada(sala, jogador, cartas, novaCor, alvoTroca, alvoOpcao, alv
     } else {
       sala.status = 'finalizado';
       sala.eventoAleatorioEmCurso = false;
+      sala.invisibilidadeAtiva = false;
       if (sala.botTimer) clearTimeout(sala.botTimer);
       if (sala.turnoTimer) clearTimeout(sala.turnoTimer);
       if (sala.eventoAleatorioTimer) clearTimeout(sala.eventoAleatorioTimer);
@@ -1717,7 +1728,7 @@ io.on('connection', (socket) => {
             socket.emit('sorteando_primeiro_jogador', sala.jogadores[sala.turnoIndex].id);
           }
         } else if (sala.status === 'jogando' && Array.isArray(sala.mesa) && sala.mesa.length > 0) {
-          socket.emit('partida_iniciada', { minhaMao: jogadorDesconectado.mao || [], cartaMesa: sala.mesa[sala.mesa.length - 1], turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido, comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas, infoJogadores: obterInfoJogadores(sala), resetarTempo: false, jogadaBossAtiva: sala.jogadaBossAtiva || 1 });
+          socket.emit('partida_iniciada', { minhaMao: jogadorDesconectado.mao || [], cartaMesa: sala.mesa[sala.mesa.length - 1], turnoAtual: sala.jogadores[sala.turnoIndex].id, sentido: sala.sentido, comprouNestaRodada: sala.comprouNestaRodada, comprasAcumuladas: sala.comprasAcumuladas, infoJogadores: obterInfoJogadores(sala), resetarTempo: false, jogadaBossAtiva: sala.jogadaBossAtiva || 1, invisibilidadeAtiva: Boolean(sala.invisibilidadeAtiva) });
         }
         io.to(codigoSala).emit('atualizar_jogadores', obterInfoJogadores(sala));
         io.to(codigoSala).emit('erro', `${nomeJogador} reconectou-se à partida!`);
@@ -1891,7 +1902,13 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('espiar_cartas_alvo', ({ codigoSala, alvoId }) => { const sala = salas[codigoSala]; if (sala && sala.status === 'jogando') { const alvo = sala.jogadores.find(j => j.id === alvoId); if (alvo) socket.emit('mao_espiao_previa', { nome: alvo.nome, cartas: alvo.mao }); } });
+  socket.on('espiar_cartas_alvo', ({ codigoSala, alvoId }) => {
+    const sala = salas[codigoSala];
+    if (sala && sala.status === 'jogando' && !sala.invisibilidadeAtiva) {
+      const alvo = sala.jogadores.find(j => j.id === alvoId);
+      if (alvo) socket.emit('mao_espiao_previa', { nome: alvo.nome, cartas: alvo.mao });
+    }
+  });
   socket.on('jogar_cartas', (d) => { const s = salas[d.codigoSala]; efetuarJogada(s, s?.jogadores.find(j => j.id === socket.id), d.cartas, d.novaCor, d.alvoTroca, d.alvoOpcao, d.alvoNumero); });
   socket.on('apertar_uno', (c) => {
     const s = salas[c];
